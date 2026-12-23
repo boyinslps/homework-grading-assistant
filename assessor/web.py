@@ -1,0 +1,497 @@
+"""老師本機頁面（規格第 8 節）。只給老師這台電腦用，MCP 程序不可 import。
+
+python -m assessor.web [--open]
+"""
+import argparse
+import hashlib
+import hmac
+import importlib
+import json
+import re
+import secrets
+import shutil
+import tempfile
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from . import api, export, rubric
+from .common import FRAME_RE, AssessorError
+
+HOST, PORT = "127.0.0.1", 8795
+WEB_DIR = Path(__file__).with_name("web")
+# 靜態檔明確清單
+STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/app.css": ("app.css", "text/css; charset=utf-8")}
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; "
+       "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+MAX_JSON = 2 * 1024 * 1024
+MAX_VIDEO = 500 * 1024 * 1024
+NO_SOURCES = "讀取功能還沒安裝（assessor.sources）。可以先用檔案匯入。"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+class HttpError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def _sources(name: str):
+    """延遲 import：另一個模組還沒裝好時，其他功能照常。"""
+    try:
+        return getattr(importlib.import_module("assessor.sources"), name)
+    except (ImportError, AttributeError):
+        raise AssessorError(NO_SOURCES) from None
+
+
+def _field(body: dict, key: str, required: bool = True) -> str:
+    value = str(body.get(key) if body.get(key) is not None else "").strip()
+    if required and not value:
+        raise AssessorError("有欄位沒填")
+    return value
+
+
+# ---------- 解析貼上的清單 ----------
+
+_SEP = r"[\s,，、]+"
+
+
+def parse_roster(text: str) -> list[dict]:
+    rows = []
+    for n, line in enumerate(str(text).lstrip("\ufeff").splitlines(), 1):
+        if not line.strip():
+            continue
+        parts = re.split(_SEP, line.strip(), maxsplit=2)
+        if len(parts) < 3 or not re.search(r"\d", parts[1]):
+            if n == 1 and "座號" in line:  # 貼上時帶到標題列
+                continue
+            raise AssessorError("第 %d 行格式不對，要是「班級 座號 姓名」" % n)
+        rows.append({"class_name": parts[0], "seat": parts[1], "name": parts[2].strip()})
+    if not rows:
+        raise AssessorError("沒有可匯入的內容")
+    return rows
+
+
+def parse_links(text: str) -> list[dict]:
+    rows = []
+    for n, line in enumerate(str(text).splitlines(), 1):
+        if not line.strip():
+            continue
+        m = re.search(r"https?://\S+", line)
+        head = [p for p in re.split(_SEP, line[:m.start()].strip(), maxsplit=2) if p] if m else []
+        if len(head) < 2:
+            raise AssessorError("第 %d 行格式不對，要是「班級 座號 連結」" % n)
+        rows.append({"line": n, "class_name": head[0], "seat": head[1],
+                     "name": head[2] if len(head) > 2 else None, "url": m.group(0)})
+    if not rows:
+        raise AssessorError("沒有可匯入的內容")
+    return rows
+
+
+# ---------- 資料 ----------
+
+def batch_view(batch: str) -> dict:
+    info = next((b for b in api.list_batches() if b["id"] == batch), None)
+    if not info:
+        raise AssessorError("找不到這個批次")
+    works = api.list_works_with_identity(batch)
+    for w in works:
+        if w["has_work"]:
+            w["judgement_no"] = api.get_judgement(batch, w["code"])["state"]["judgement_no"]
+    r = rubric.available().get(info["rubric"])
+    return {"batch": info, "works": works,
+            "qids": [i["qid"] for i in r[0]["items"] if i.get("qid")] if r else [],
+            "rubric_title": r[0]["title"] if r else info["rubric"], "draft": bool(r and r[0].get("draft"))}
+
+
+def work_view(batch: str, code: str) -> dict:
+    data = api.get_judgement(batch, code)
+    media = api.media_paths(batch, code)
+    person = next((w for w in api.list_works_with_identity(batch) if w["code"] == code), {})
+    pkg = data["package"]
+    return {"code": code, "state": data["state"],
+            "person": {k: person.get(k) for k in ("class_name", "seat", "name")},
+            "package": {k: pkg.get(k) for k in ("kind", "status", "problems", "text", "transcript",
+                                                "metrics", "frames_state")},
+            "media": {"video": bool(media["video"]),
+                      "raw_frames": [{"id": i, "time": t} for i, t, _ in media["raw_frames"]],
+                      "frames": [{"id": i, "time": t} for i, t, _ in media["frames"]]}}
+
+
+def import_fetched(batch: str, fetched: dict) -> dict:
+    """來源讀回來的東西匯入批次。沒有姓名可遮蔽的人列入略過，不影響其他人。"""
+    # 一定要先匯入班級名單再匯入作品：沒交作業同學的姓名才遮得到
+    roster = []
+    for p in fetched.get("roster") or []:
+        class_name, name = str(p.get("class_name") or "").strip(), str(p.get("name") or "").strip()
+        seat = str(p.get("seat") if p.get("seat") is not None else "").strip()
+        if not seat and name:  # 沒有座號的人也要遮得到姓名
+            seat = "無" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:4]
+        if class_name and seat:
+            roster.append({"class_name": class_name, "seat": seat, "name": name})
+    if roster:
+        api.import_roster(batch, roster)
+    named = {(w["class_name"], w["seat"]) for w in api.list_works_with_identity(batch) if w["name"]}
+    items, skipped = [], [{"seat": str(s.get("seat", "")), "reason": str(s.get("reason", ""))}
+                          for s in fetched.get("skipped") or []]
+    for item in fetched.get("items") or []:
+        seat = str(item.get("seat") if item.get("seat") is not None else "").strip()
+        seat = str(int(seat)) if seat.isdigit() else seat
+        class_name = str(item.get("class_name") or "").strip()
+        if not seat or not class_name:
+            skipped.append({"seat": seat, "reason": "沒有班級或座號"})
+        elif not str(item.get("name") or "").strip() and (class_name, seat) not in named:
+            skipped.append({"seat": seat, "reason": "名單沒有姓名，請先匯入名單"})
+        else:
+            items.append(item)
+    counts = {"new": 0, "updated": 0, "unchanged": 0}
+    for result in api.import_items(batch, items) if items else []:
+        counts[result["change"]] += 1
+    return {"counts": counts, "skipped": skipped}
+
+
+def confirm(batch: str, works: list, confirmed: bool = True) -> dict:
+    """works=[{code, judgement_no}]：畫面上看到的那一版才確認，中途重評的不算。"""
+    done, failed = 0, []
+    for w in works:
+        try:
+            code = str(w.get("code"))
+            if confirmed:
+                state = api.get_judgement(batch, code)["state"]
+                if state["judgement_no"] != w.get("judgement_no"):
+                    raise AssessorError("內容剛剛有更新，請重新看過再確認")
+            api.confirm_work(batch, code, confirmed)
+            done += 1
+        except AssessorError as e:
+            failed.append({"code": str(w.get("code")), "reason": str(e)})
+    return {"done": done, "failed": failed}
+
+
+# ---------- 伺服器 ----------
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False  # Windows 上開著會讓兩個程式搶同一個埠
+
+    def __init__(self, port: int = PORT):
+        super().__init__((HOST, port), Handler)
+        self.token = secrets.token_urlsafe(32)
+        self.hosts = {"%s:%d" % (h, self.server_port) for h in (HOST, "localhost")}
+        self.downloads = {}  # 隨機 id -> (路徑, 類型)
+        self.seen_raw = {}  # (批次, 代號) -> 看過的原始影格
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "assessor"
+    sys_version = ""
+    timeout = 120
+
+    def log_message(self, *args):  # 網址可能含姓名以外的個資，一律不記
+        pass
+
+    # ----- 共用 -----
+
+    def _headers(self, status, ctype, length, extra=()):
+        self.send_response(status)
+        for key, value in (("Content-Type", ctype), ("Content-Length", str(length)),
+                           ("Content-Security-Policy", CSP), ("X-Content-Type-Options", "nosniff"),
+                           ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"),
+                           ("Cross-Origin-Resource-Policy", "same-origin"), ("Cache-Control", "no-store"),
+                           *extra):
+            self.send_header(key, value)
+        self.end_headers()
+
+    def _send(self, status, body: bytes, ctype, extra=()):
+        self._headers(status, ctype, len(body), extra)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, obj, status=200):
+        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _file(self, path: Path, ctype: str, extra=()):
+        """支援單一 Range，影片才能跳秒。"""
+        size = path.stat().st_size
+        start, end, status = 0, size - 1, 200
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+            else:
+                start = max(size - int(m.group(2)), 0)
+            if start > end or start >= size:
+                return self._send(416, b"", ctype, [("Content-Range", "bytes */%d" % size)])
+            status = 206
+            extra = [*extra, ("Content-Range", "bytes %d-%d/%d" % (start, end, size))]
+        left = end - start + 1
+        self._headers(status, ctype, left, [("Accept-Ranges", "bytes"), *extra])
+        if self.command == "HEAD":
+            return
+        with open(path, "rb") as f:
+            f.seek(start)
+            while left > 0:
+                chunk = f.read(min(left, 256 * 1024))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
+    def _handle(self, func):
+        try:
+            if self.headers.get("Host", "") not in self.server.hosts:
+                raise HttpError(403, "拒絕連線")
+            if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+                raise HttpError(403, "拒絕連線")
+            url = urlsplit(self.path)
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            func(url.path, query)
+        except HttpError as e:
+            self.close_connection = True
+            self._json({"error": str(e)}, e.status)
+        except AssessorError as e:
+            self.close_connection = True
+            self._json({"error": str(e)}, 400)
+        except (ConnectionError, TimeoutError):  # 瀏覽器跳秒時會中斷舊的連線
+            self.close_connection = True
+        except Exception as e:  # noqa: BLE001  只記類型，訊息可能含姓名或路徑
+            print("錯誤：" + type(e).__name__, flush=True)
+            self.close_connection = True
+            try:
+                self._json({"error": "發生錯誤（%s）" % type(e).__name__}, 500)
+            except OSError:
+                pass
+
+    def do_GET(self):
+        self._handle(self._get)
+
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        self._handle(self._post)
+
+    def _token_ok(self) -> bool:
+        given = self.headers.get("X-Token", "").encode("utf-8", "replace")
+        return hmac.compare_digest(given, self.server.token.encode())
+
+    # ----- 讀 -----
+
+    def _get(self, path, q):
+        if path in STATIC:
+            name, ctype = STATIC[path]
+            body = (WEB_DIR / name).read_bytes()
+            if name == "index.html":
+                body = body.replace(b"__TOKEN__", self.server.token.encode())
+            return self._send(200, body, ctype)
+        batch, code = q.get("batch", ""), q.get("code", "")
+        if path == "/media/frame":
+            fid, raw = q.get("id", ""), q.get("set") == "raw"
+            found = api.media_paths(batch, code)["raw_frames" if raw else "frames"]
+            target = next((p for i, _, p in found if i == fid), None) if FRAME_RE.fullmatch(fid) else None
+            if not target:
+                raise HttpError(404, "找不到影格")
+            self._file(target, "image/jpeg")
+            if raw:
+                self.server.seen_raw.setdefault((batch, code), set()).add(fid)
+            return
+        if path == "/media/video":
+            video = api.media_paths(batch, code)["video"]
+            if not video:
+                raise HttpError(404, "沒有影片")
+            return self._file(video, "video/mp4")
+        if path == "/download":
+            found = self.server.downloads.get(q.get("id", ""))
+            if not found or not found[0].is_file():
+                raise HttpError(404, "找不到檔案")
+            target, ctype = found
+            from urllib.parse import quote
+            return self._file(target, ctype,
+                              [("Content-Disposition", "attachment; filename*=UTF-8''" + quote(target.name))])
+        if path.startswith("/api/"):
+            if not self._token_ok():
+                raise HttpError(403, "頁面已過期，請重新整理")
+            if path == "/api/rubrics":
+                return self._json([{"id": r["id"], "title": r["title"], "kind": r["kind"], "draft": bool(r.get("draft"))}
+                                   for r, _ in rubric.available().values()])
+            if path == "/api/batches":
+                return self._json(api.list_batches())
+            if path == "/api/batch":
+                return self._json(batch_view(batch))
+            if path == "/api/work":
+                return self._json(work_view(batch, code))
+        raise HttpError(404, "沒有這個頁面")
+
+    # ----- 寫 -----
+
+    def _post(self, path, q):
+        origin = self.headers.get("Origin", "")
+        if origin not in {"http://" + h for h in self.server.hosts} or not self._token_ok():
+            raise HttpError(403, "頁面已過期，請重新整理")
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            raise HttpError(411, "缺少長度") from None
+        if length < 0:
+            raise HttpError(400, "長度不對")
+        if path == "/api/upload":
+            return self._upload(q, length)
+        if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            raise HttpError(415, "格式不對")
+        if length > MAX_JSON:
+            raise HttpError(413, "內容太大")
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+        except ValueError:
+            raise HttpError(400, "格式不對") from None
+        action = ACTIONS.get(path)
+        if not action or not isinstance(body, dict):
+            raise HttpError(404, "沒有這個功能")
+        self._json(action(self.server, body))
+
+    def _upload(self, q, length):
+        if length > MAX_VIDEO:
+            raise HttpError(413, "檔案超過 500 MB")
+        name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", q.get("filename", "")).strip(" .")[-80:]
+        if Path(name).suffix.lower() not in (".mp4", ".txt", ".md"):
+            raise HttpError(400, "只收 MP4、txt、md")
+        tmp = Path(tempfile.mkdtemp(prefix="assessor-"))
+        try:
+            target = tmp / name
+            with open(target, "wb") as f:
+                left = length
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 256 * 1024))
+                    if not chunk:
+                        raise HttpError(400, "上傳中斷")
+                    f.write(chunk)
+                    left -= len(chunk)
+            code = api.add_work_file(q.get("batch", ""), q.get("class_name", ""), q.get("seat", ""), target)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self._json({"code": code})
+
+
+# ---------- 寫入動作 ----------
+
+def _create(server, b):
+    return {"batch": api.create_batch(_field(b, "title"), _field(b, "rubric"))}
+
+
+def _roster(server, b):
+    return {"count": api.import_roster(_field(b, "batch"), parse_roster(b.get("text", "")))}
+
+
+def _links(server, b):
+    batch = _field(b, "batch")
+    done, failed = 0, []
+    for row in parse_links(b.get("text", "")):
+        try:
+            api.add_work_link(batch, row["class_name"], row["seat"], row["url"], row["name"])
+            done += 1
+        except AssessorError as e:
+            failed.append({"line": row["line"], "reason": str(e)})
+    return {"done": done, "failed": failed}
+
+
+def _process(server, b):
+    return {"done": len(api.process_pending(_field(b, "batch"), retry_unchecked=b.get("retry") is True))}
+
+
+def _release(server, b):
+    batch, code = _field(b, "batch"), _field(b, "code")
+    ids = {i for i, _, _ in api.media_paths(batch, code)["raw_frames"]}
+    if not ids <= server.seen_raw.get((batch, code), set()):
+        raise AssessorError("請先看過每一張原始影格")
+    api.release_frames(batch, code)
+    return {}
+
+
+def _save(server, b):
+    """一次存改分、評語與給學生的兩句話。"""
+    batch, code = _field(b, "batch"), _field(b, "code")
+    for it in b.get("items") or []:
+        api.set_teacher_score(batch, code, str(it.get("id")), it.get("points"), it.get("comment"))
+    if b.get("praise") is not None or b.get("suggestion") is not None:
+        api.set_teacher_feedback(batch, code, b.get("praise"), b.get("suggestion"))
+    return {}
+
+
+def _confirm(server, b):
+    works = b.get("works")
+    if not isinstance(works, list) or not all(isinstance(w, dict) for w in works):
+        raise AssessorError("格式不對")
+    return confirm(_field(b, "batch"), works, b.get("confirmed") is not False)
+
+
+def _firebase_classes(server, b):
+    return {"classes": _sources("firebase_classes")()}
+
+
+def _fetch_firebase(server, b):
+    batch = _field(b, "batch")
+    fetched = _sources("fetch_firebase")(_field(b, "worksheet_id"), _field(b, "class_name"))
+    return import_fetched(batch, fetched)
+
+
+def _courses(server, b):
+    return {"courses": _sources("classroom_courses")()}
+
+
+def _coursework(server, b):
+    return {"coursework": _sources("classroom_coursework")(_field(b, "course_id"))}
+
+
+def _fetch_classroom(server, b):
+    batch = _field(b, "batch")
+    fetched = _sources("fetch_classroom")(_field(b, "course_id"), _field(b, "coursework_id"),
+                                          _field(b, "qid"), _field(b, "prompt", False),
+                                          class_name=_field(b, "class_name", False) or None)
+    return import_fetched(batch, fetched)
+
+
+def _export(server, b):
+    result = export.export_batch(_field(b, "batch"))
+    files = []
+    for key, ctype in (("excel", XLSX), ("word", DOCX)):
+        if result[key]:
+            fid = secrets.token_urlsafe(16)
+            server.downloads[fid] = (result[key], ctype)
+            files.append({"id": fid, "name": result[key].name})
+    return {"files": files, "folder": str(export.export_dir()),
+            "confirmed": result["confirmed"], "total": result["total"]}
+
+
+ACTIONS = {"/api/create": _create, "/api/roster": _roster, "/api/links": _links, "/api/process": _process,
+           "/api/release": _release, "/api/save": _save, "/api/confirm": _confirm,
+           "/api/firebase_classes": _firebase_classes, "/api/fetch_firebase": _fetch_firebase,
+           "/api/classroom_courses": _courses, "/api/classroom_coursework": _coursework,
+           "/api/fetch_classroom": _fetch_classroom, "/api/export": _export}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--open", action="store_true", help="啟動後開瀏覽器")
+    args = ap.parse_args()
+    url = "http://%s:%d/" % (HOST, PORT)
+    try:
+        server = Server()
+    except OSError:
+        print("8795 埠已被使用。老師介面可能已經開著：" + url)
+        raise SystemExit(1) from None
+    print("老師介面：%s\n關掉這個視窗就停止。" % url, flush=True)
+    if args.open:
+        threading.Timer(0.5, webbrowser.open, [url]).start()
+    with server:
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

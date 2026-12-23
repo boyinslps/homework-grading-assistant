@@ -1,0 +1,202 @@
+import http.client
+import json
+import sys
+import threading
+import types
+from urllib.parse import urlencode
+
+import pytest
+from PIL import Image
+
+from assessor import api, store, web
+
+from conftest import ANSWERS, CLASS, NAME, OTHER, SEAT, judgement
+
+
+class Client:
+    def __init__(self, server):
+        self.server = server
+        self.host = "127.0.0.1:%d" % server.server_port
+
+    def raw(self, method, path, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=30)
+        try:
+            c.request(method, path, body, headers or {})
+            r = c.getresponse()
+            return r.status, dict(r.getheaders()), r.read()
+        finally:
+            c.close()
+
+    def get(self, path, token=True, **headers):
+        if token:
+            headers.setdefault("X-Token", self.server.token)
+        return self.raw("GET", path, headers=headers)
+
+    def post(self, path, body, **headers):
+        h = {"X-Token": self.server.token, "Origin": "http://" + self.host, "Content-Type": "application/json"}
+        h.update(headers)
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        status, _, out = self.raw("POST", path, data, {k: v for k, v in h.items() if v is not None})
+        return status, json.loads(out)
+
+    def ok(self, path, body):
+        status, data = self.post(path, body)
+        assert status == 200, data
+        return data
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASSESSOR_EXPORT", str(tmp_path / "out"))
+    server = web.Server(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield Client(server)
+    server.shutdown()
+    server.server_close()
+
+
+def test_bound_to_loopback_and_headers(client):
+    assert client.server.server_address[0] == "127.0.0.1"
+    status, headers, body = client.get("/", token=False)
+    assert status == 200 and client.server.token.encode() in body and b"__TOKEN__" not in body
+    assert "資訊老師黃博胤".encode() in body
+    assert "default-src 'none'" in headers["Content-Security-Policy"] and "unsafe" not in headers["Content-Security-Policy"]
+    assert headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_host_origin_token(client):
+    assert client.get("/", Host="evil.example:80")[0] == 403
+    assert client.get("/api/batches", Host="evil.example")[0] == 403
+    assert client.get("/api/batches", token=False)[0] == 403
+    assert client.get("/api/batches", **{"Sec-Fetch-Site": "cross-site"})[0] == 403
+    body = {"title": "甲", "rubric": "t-report"}
+    assert client.post("/api/create", body, Origin="http://evil.example")[0] == 403
+    assert client.post("/api/create", body, Origin=None)[0] == 403
+    assert client.post("/api/create", body, **{"X-Token": "bad"})[0] == 403
+    assert client.post("/api/create", body, **{"Content-Type": "text/plain"})[0] == 415
+    assert api.list_batches() == []
+
+
+@pytest.mark.parametrize("path", ["/data/codes.json", "/../common.py", "/%2e%2e/common.py", "/web.py",
+                                  "/app.js/../../api.py", "/index.html", "/config.json", "//etc/passwd"])
+def test_only_listed_static_files(client, path):
+    assert client.get(path)[0] == 404
+
+
+def test_media_takes_no_paths(client, report_batch):
+    for query in ({"batch": "..", "code": ".."}, {"batch": report_batch, "code": "..\\..\\x"},
+                  {"batch": report_batch, "code": "W-AAAAAA", "id": "../x"}):
+        for route in ("/media/video", "/media/frame"):
+            assert client.get(route + "?" + urlencode(query))[0] in (400, 404)
+    assert client.get("/download?id=..%2F..%2Fapi.py")[0] == 404
+
+
+def test_video_range_and_release_needs_viewing(client):
+    batch = api.create_batch("甲", "t-video")
+    code = api.add_work_link(batch, CLASS, SEAT, "https://www.canva.com/design/DAFabcdefgh/view", NAME)
+    d = store.work_dir(batch, code)
+    (d / "source.mp4").write_bytes(bytes(range(100)))
+    url = "/media/video?" + urlencode({"batch": batch, "code": code})
+    status, headers, body = client.get(url, Range="bytes=10-19")
+    assert (status, body, headers["Content-Range"]) == (206, bytes(range(10, 20)), "bytes 10-19/100")
+    assert client.get(url, Range="bytes=90-")[2] == bytes(range(90, 100))
+    assert client.get(url, Range="bytes=-5")[2] == bytes(range(95, 100))
+    assert client.get(url, Range="bytes=200-")[0] == 416
+    assert client.get(url)[2] == bytes(range(100))
+
+    (d / "raw_frames").mkdir()
+    Image.new("RGB", (8, 8)).save(d / "raw_frames" / "f01.jpg")
+    pkg = store.load_package(batch, code)
+    pkg.update(status="needs_review", frames_state="unchecked",
+               frames=[{"id": "f01", "time": 1.0, "file": "frames/f01.jpg"}])
+    store.save_package(batch, code, pkg)
+    body = {"batch": batch, "code": code}
+    status, data = client.post("/api/release", body)
+    assert status == 400 and "原始影格" in data["error"]
+    assert client.get("/media/frame?" + urlencode({**body, "id": "f01", "set": "raw"}))[2][:2] == b"\xff\xd8"
+    client.ok("/api/release", body)
+    assert store.load_package(batch, code)["status"] == "ready"
+
+
+def test_full_flow(client):
+    batch = client.ok("/api/create", {"title": "虛構班", "rubric": "t-report"})["batch"]
+    client.ok("/api/roster", {"batch": batch, "text": f"班級\t座號\t姓名\n{CLASS} {SEAT} {NAME}\n{CLASS}\t41\t{OTHER}"})
+    query = urlencode({"batch": batch, "class_name": CLASS, "seat": SEAT, "filename": "..\\..\\作品.txt"})
+    status, data = client.post("/api/upload?" + query, ANSWERS[0]["answer"].encode("utf-8"))
+    assert status == 200, data
+    code = data["code"]
+    bad = urlencode({"batch": batch, "class_name": CLASS, "seat": SEAT, "filename": "a.exe"})
+    assert client.post("/api/upload?" + bad, b"x")[0] == 400
+
+    store.submit_judgement(batch, code, judgement({"segment": "s01"}))
+    view = json.loads(client.get("/api/batch?" + urlencode({"batch": batch}))[2])
+    mine = next(w for w in view["works"] if w["code"] == code)
+    assert mine["label"] == "待老師確認" and mine["judgement_no"] == 1
+    client.ok("/api/save", {"batch": batch, "code": code, "items": [{"id": "chk", "points": 30, "comment": "好"}],
+                            "praise": "<img src=x onerror=alert(1)>", "suggestion": None})
+    stale = client.ok("/api/confirm", {"batch": batch, "works": [{"code": code, "judgement_no": 0}]})
+    assert stale["done"] == 0 and stale["failed"]
+    assert client.ok("/api/confirm", {"batch": batch, "works": [{"code": code, "judgement_no": 1}]})["done"] == 1
+    out = client.ok("/api/export", {"batch": batch})
+    assert out["confirmed"] == 1 and len(out["files"]) == 2
+    status, headers, body = client.get("/download?" + urlencode({"id": out["files"][1]["id"]}), token=False)
+    assert status == 200 and body[:2] == b"PK" and "attachment" in headers["Content-Disposition"]
+
+
+@pytest.fixture
+def fake_sources(monkeypatch):
+    fake = types.ModuleType("assessor.sources")
+    fake.calls = []
+    monkeypatch.setitem(sys.modules, "assessor.sources", fake)
+    monkeypatch.setattr(sys.modules["assessor"], "sources", fake, raising=False)
+    return fake
+
+
+def test_sources_missing(client, monkeypatch):
+    monkeypatch.setitem(sys.modules, "assessor.sources", None)  # 模擬模組不存在
+    status, data = client.post("/api/firebase_classes", {})
+    assert status == 400 and "讀取功能還沒安裝" in data["error"]
+
+
+def test_roster_imported_before_items_so_absent_names_are_masked(client, report_batch, fake_sources, monkeypatch):
+    absent, noseat = "陳假想", "黃杜撰"   # 名單上有、但沒交作業
+    order = []
+    for name in ("import_roster", "import_items"):
+        real = getattr(api, name)
+        monkeypatch.setattr(api, name, lambda *a, _r=real, _n=name: (order.append(_n), _r(*a))[1])
+
+    def fetch(worksheet_id, class_name):
+        base = {"class_name": CLASS, "source": "firebase",
+                "answers": [{"qid": "q1", "prompt": "題", "answer": f"我和{absent}、{noseat}一起查章魚。"}]}
+        return {"items": [dict(base, seat="40", name=NAME), dict(base, seat="7", name="")],
+                "skipped": [{"seat": "", "reason": "名單對不到"}],
+                "roster": [{"class_name": CLASS, "seat": "9", "name": absent},
+                           {"class_name": CLASS, "seat": "", "name": noseat}]}
+
+    fake_sources.fetch_firebase = fetch
+    got = client.ok("/api/fetch_firebase", {"batch": report_batch, "worksheet_id": "g5-L05-fri", "class_name": CLASS})
+    assert order == ["import_roster", "import_items"]
+    assert got["counts"]["new"] == 1 and [s["seat"] for s in got["skipped"]] == ["", "7"]
+    code = store.codes(report_batch)[0]
+    text = "".join(s["text"] for s in store.load_package(report_batch, code)["text"])
+    assert absent not in text and noseat not in text and "章魚" in text
+    assert any(w["seat"] == "9" and w["label"] == "未繳" for w in api.list_works_with_identity(report_batch))
+
+
+def test_classroom_class_name_is_passed(client, report_batch, fake_sources):
+    def fetch(course_id, coursework_id, qid, prompt, class_name=None):
+        fake_sources.calls.append(class_name)
+        return {"items": [], "skipped": [], "roster": []}
+
+    fake_sources.fetch_classroom = fetch
+    body = {"batch": report_batch, "course_id": "c", "coursework_id": "w", "qid": "doc", "prompt": ""}
+    client.ok("/api/fetch_classroom", body)
+    client.ok("/api/fetch_classroom", {**body, "class_name": "503"})
+    assert fake_sources.calls == [None, "503"]
+
+
+def test_logs_have_no_names(client, report_batch, capfd):
+    client.post("/api/roster", {"batch": report_batch, "text": f"{CLASS} {NAME}"})
+    client.get("/api/batch?batch=" + report_batch)
+    captured = capfd.readouterr()
+    assert NAME not in captured.out + captured.err

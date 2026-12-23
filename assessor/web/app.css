@@ -1,0 +1,61 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: #FBF1DE; color: #1e293b; font: 15px/1.6 "Microsoft JhengHei", sans-serif; padding-bottom: 26px; height: 100vh; display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 20px; padding: 8px 20px; background: #FFEBD3; border-bottom: 1px solid #e7cfa6; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+h3 { font-size: 15px; margin: 0; }
+.batch-pick { margin-left: auto; }
+button, input, select, textarea { font: inherit; color: #1e293b; background: #FFF8EC; border: 1px solid #c9ad7e; border-radius: 6px; padding: 4px 10px; }
+textarea { width: 100%; resize: vertical; }
+button { cursor: pointer; }
+button:hover:enabled { background: #FFEBD3; }
+button:disabled { opacity: .5; cursor: default; }
+button.main { background: #bfe3fb; border-color: #5b9bc9; font-weight: bold; }
+nav button.on { background: #bfe3fb; border-color: #5b9bc9; font-weight: bold; }
+#msg { padding: 6px 20px; background: #E0F7F3; position: sticky; top: 0; z-index: 3; }
+#msg.error { background: #FFE6EA; font-weight: bold; }
+main { padding: 14px 20px; flex: 1; min-height: 0; overflow: auto; }
+main.reviewing { display: flex; flex-direction: column; }
+.card { background: #E3F3FD; border: 1px solid #bcd9ee; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; }
+.card.violet { background: #EEEAFE; border-color: #d3ccf5; }
+.card.mint { background: #E0F7F3; border-color: #bbe5dd; }
+.card.orange { background: #FFEBD3; border-color: #efd0a4; }
+.card.pink { background: #FFE6EA; border-color: #f2c3cc; }
+.cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+.grow { flex: 1; min-width: 180px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #c9b68f; padding: 3px 8px; text-align: left; vertical-align: top; }
+th { background: #EEEAFE; }
+td { background: #FFF8EC; }
+tr.click { cursor: pointer; }
+.chip { display: inline-block; padding: 0 8px; border-radius: 20px; font-size: 13px; border: 1px solid; white-space: nowrap; }
+.s-done { background: #c9f0e4; border-color: #3f9e86; }
+.s-wait { background: #cfe8fb; border-color: #4a8fc0; }
+.s-check { background: #ffd9a8; border-color: #c07a2a; }
+.s-bad { background: #ffd0d8; border-color: #c0556a; }
+.s-todo { background: #ded8fb; border-color: #7d6fc4; }
+.s-none { background: #ece3cf; border-color: #a6936c; }
+.review { display: grid; grid-template-columns: 230px minmax(0, 1fr) minmax(0, 1fr); gap: 12px; flex: 1; min-height: 360px; grid-template-rows: minmax(0, 1fr); }
+.review > div { overflow-y: auto; min-height: 0; padding-right: 4px; }
+.person { display: flex; justify-content: space-between; gap: 6px; width: 100%; margin-bottom: 4px; text-align: left; align-items: center; }
+.person.on { background: #bfe3fb; border-color: #2f6f9c; border-width: 2px; }
+video { width: 100%; max-height: 52vh; background: #1e293b; }
+.frames { display: flex; flex-wrap: wrap; gap: 6px; }
+.frames figure { margin: 0; text-align: center; font-size: 12px; cursor: pointer; border: 3px solid transparent; border-radius: 6px; }
+.frames figure.hit { border-color: #d9480f; }
+.frames img { display: block; width: 110px; height: 150px; object-fit: contain; background: #ece3cf; }
+.frames.raw img { width: 230px; height: 320px; }
+.seg { margin: 4px 0; padding: 3px 8px; background: #FFF8EC; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.seg.hit { outline: 3px solid #d9480f; }
+mark { background: #ffe066; color: #1e293b; }
+.prompt { margin: 10px 0 2px; font-weight: bold; }
+.score { width: 64px; }
+.ev { font-size: 13px; padding: 0 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.check { border-top: 1px dashed #9a8a66; padding: 4px 0; }
+.warn { color: #9a3412; font-weight: bold; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; position: sticky; top: 0; background: #FBF1DE; padding: 4px 0; z-index: 2; }
+#modal { position: fixed; inset: 0; background: rgba(30, 41, 59, .45); display: flex; align-items: center; justify-content: center; z-index: 5; }
+#modal .box { background: #FBF1DE; border-radius: 12px; padding: 18px 22px; min-width: 360px; max-width: 560px; max-height: 80vh; overflow: auto; }
+.sign { position: fixed; right: 10px; bottom: 4px; font-size: 12px; color: #64748b; pointer-events: none; z-index: 1; }

@@ -1,0 +1,629 @@
+"use strict";
+// 所有學生內容一律用 textContent／文字節點輸出，不用 innerHTML。
+const TOKEN = document.querySelector('meta[name="token"]').content;
+const $ = (s) => document.querySelector(s);
+const S = { tab: "batch", batch: "", view: null, code: "", work: null, rubrics: [], edits: null };
+const WORKSHEETS = ["g5-L05-fri", "g5-L05", "g5-L06"];
+
+function h(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k === "class") node.className = v;
+    else if (k === "value" || k === "checked" || k === "disabled") node[k] = v;
+    else node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+const card = (color, title, ...kids) => h("section", { class: "card " + color }, title ? h("h2", null, title) : null, ...kids);
+const qs = (o) => new URLSearchParams(o).toString();
+
+function say(text, isError) {
+  const box = $("#msg");
+  box.textContent = text || "";
+  box.hidden = !text;
+  box.className = isError ? "error" : "";
+}
+
+async function call(path, body) {
+  const opt = { headers: { "X-Token": TOKEN } };
+  if (body !== undefined) {
+    opt.method = "POST";
+    opt.headers["Content-Type"] = "application/json";
+    opt.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opt);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "連線失敗");
+  return data;
+}
+
+// 按鈕動作：執行中停用，錯誤顯示在上方
+function action(label, fn, props) {
+  const btn = h("button", Object.assign({ type: "button" }, props), label);
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    say("處理中…");
+    try {
+      say(await fn());
+    } catch (e) {
+      say(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  return btn;
+}
+
+function ask(title, lines, okText) {
+  return new Promise((resolve) => {
+    const modal = $("#modal");
+    const done = (v) => { modal.hidden = true; modal.replaceChildren(); resolve(v); };
+    modal.replaceChildren(h("div", { class: "box" }, h("h2", null, title), lines.map((l) => h("div", null, l)),
+      h("div", { class: "row" }, h("button", { class: "main", type: "button", onclick: () => done(true) }, okText || "確定"),
+        h("button", { type: "button", onclick: () => done(false) }, "取消"))));
+    modal.hidden = false;
+  });
+}
+
+async function leaveOk() {
+  if (!dirty()) return true;
+  return ask("有改動還沒儲存", ["離開後這些改動會消失。"], "不儲存，離開");
+}
+
+// ---------- 共用 ----------
+
+const STATE_CLASS = { "已確認": "s-done", "待老師確認": "s-wait", "有待確認": "s-check", "畫面待放行": "s-check",
+  "需重評": "s-bad", "讀不到": "s-bad", "待評": "s-todo", "處理中": "s-todo", "未繳": "s-none" };
+const chip = (label) => h("span", { class: "chip " + (STATE_CLASS[label] || "s-none") }, label);
+const who = (w) => `${w.class_name} ${w.seat}號 ${w.name}`;
+const kind = () => S.view && S.view.batch.kind;
+
+async function loadBatches() {
+  const list = await call("/api/batches");
+  const sel = $("#batch");
+  sel.replaceChildren(h("option", { value: "" }, "（未選）"),
+    ...list.map((b) => h("option", { value: b.id }, b.title)));
+  sel.value = S.batch;
+}
+
+async function loadView() {
+  S.view = S.batch ? await call("/api/batch?" + qs({ batch: S.batch })) : null;
+}
+
+async function selectBatch(id) {
+  S.batch = id;
+  S.code = "";
+  S.work = null;
+  S.edits = null;
+  $("#batch").value = id;
+  sessionStorage.setItem("batch", id);
+  await loadView();
+  render();
+  if (kind() === "video") {  // 抓檔角色下載的影片在這裡塗抹姓名
+    const r = await call("/api/process", { batch: id });
+    if (r.done && S.batch === id) { await loadView(); render(); }
+  }
+}
+
+function render() {
+  const tabs = [["batch", "批次"], ["review", "批改"], ["export", "匯出"]];
+  $("#tabs").replaceChildren(...tabs.map(([id, label]) => h("button", {
+    type: "button", class: S.tab === id ? "on" : "",
+    onclick: async () => {
+      if (!(await leaveOk())) return;
+      S.edits = null;
+      S.tab = id;
+      say("");
+      try { await loadView(); render(); } catch (e) { say(e.message, true); }
+    },
+  }, label)));
+  const main = $("#main");
+  main.className = S.tab === "review" && S.view ? "reviewing" : "";
+  if (S.tab === "batch") main.replaceChildren(...batchPage());
+  else if (!S.view) main.replaceChildren(card("orange", null, "先在右上角選批次。"));
+  else if (S.tab === "review") reviewPage(main);
+  else main.replaceChildren(...exportPage());
+}
+
+// ---------- 批次 ----------
+
+function batchPage() {
+  const title = h("input", { class: "grow", placeholder: "" });
+  const sel = h("select", null, S.rubrics.map((r) => h("option", { value: r.id },
+    `${r.title}（${r.kind === "video" ? "影片" : "文字"}）`)));
+  const out = [card("orange", "建立批次",
+    h("div", { class: "row" }, h("label", null, "標題"), title, h("label", null, "規準"), sel,
+      action("建立", async () => {
+        const r = await call("/api/create", { title: title.value, rubric: sel.value });
+        await loadBatches();
+        await selectBatch(r.batch);
+        return "已建立";
+      }, { class: "main" })))];
+  if (!S.view) return out;
+  const reload = async () => { await loadView(); render(); };
+
+  const roster = h("textarea", { rows: 6, "aria-label": "名單" });
+  const rosterCard = card("", "匯入名單（班級 座號 姓名）", roster, action("匯入名單", async () => {
+    const r = await call("/api/roster", { batch: S.batch, text: roster.value });
+    await reload();
+    return `名單共 ${r.count} 人`;
+  }));
+
+  const sources = kind() === "video" ? [linkCard(reload), fileCard(reload, ".mp4", "選 MP4")]
+    : [fileCard(reload, ".txt,.md", "選 .txt／.md"), firebaseCard(reload), classroomCard(reload)];
+  out.push(h("div", { class: "cols" }, h("div", null, rosterCard, sources.slice(0, 1)), h("div", null, sources.slice(1))));
+  out.push(progressCard(reload));
+  return out;
+}
+
+function linkCard(reload) {
+  const text = h("textarea", { rows: 6, "aria-label": "作品連結" });
+  return card("violet", "貼上連結（班級 座號 連結）", text, action("匯入連結", async () => {
+    const r = await call("/api/links", { batch: S.batch, text: text.value });
+    await reload();
+    return `匯入 ${r.done} 件` + r.failed.map((f) => `；第 ${f.line} 行：${f.reason}`).join("");
+  }));
+}
+
+function guess(file, works) {
+  const n = file.name;
+  const byName = works.filter((w) => w.name && n.includes(w.name));
+  if (byName.length === 1) return byName[0];
+  const hit = works.filter((w) => new RegExp(`(^|\\D)${w.class_name.replace(/[^\w-]/g, "")}[-_ ]0?${w.seat.replace(/\D/g, "")}(\\D|$)`).test(n));
+  return hit.length === 1 ? hit[0] : null;
+}
+
+function fileCard(reload, accept, label) {
+  const list = h("div");
+  let rows = [];
+  const input = h("input", {
+    type: "file", accept, multiple: true, "aria-label": label,
+    onchange: () => {
+      const works = S.view.works;
+      rows = [...input.files].map((file) => {
+        const sel = h("select", null, h("option", { value: "" }, "選學生"),
+          works.map((w, i) => h("option", { value: i }, who(w))));
+        const g = guess(file, works);
+        if (g) sel.value = String(works.indexOf(g));
+        return { file, sel };
+      });
+      list.replaceChildren(...rows.map((r) => h("div", { class: "row" }, h("span", { class: "grow" }, r.file.name), r.sel)));
+      if (!works.length) say("先匯入名單，再選檔案。", true);
+    },
+  });
+  return card("mint", label, input, list, action("上傳", async () => {
+    if (!rows.length) throw new Error("還沒選檔案");
+    if (rows.some((r) => r.sel.value === "")) throw new Error("每個檔案都要選學生");
+    let done = 0;
+    const failed = [];
+    for (const r of rows) {
+      const w = S.view.works[Number(r.sel.value)];
+      say(`處理第 ${done + failed.length + 1}／${rows.length} 個檔案…`);
+      const res = await fetch("/api/upload?" + qs({ batch: S.batch, class_name: w.class_name, seat: w.seat, filename: r.file.name }),
+        { method: "POST", headers: { "X-Token": TOKEN }, body: r.file });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) done += 1; else failed.push(`${who(w)}：${data.error || "上傳失敗"}`);
+    }
+    await reload();
+    return `完成 ${done} 件` + failed.map((f) => "；" + f).join("");
+  }));
+}
+
+function importSummary(r) {
+  const c = r.counts;
+  return `新增 ${c.new}、更新 ${c.updated}、沒變 ${c.unchanged}` +
+    (r.skipped.length ? "。略過：" + r.skipped.map((s) => `${s.seat ? s.seat + "號" : "沒有座號"}（${s.reason}）`).join("、") : "");
+}
+
+function firebaseCard(reload) {
+  const sheet = h("input", { list: "sheets", value: WORKSHEETS[0], "aria-label": "作業" });
+  const cls = h("select", { "aria-label": "班級" });
+  const read = action("讀取", async () => {
+    const label = cls.options[cls.selectedIndex];
+    if (!label || !sheet.value) throw new Error("先選作業和班級");
+    if (!(await ask("從 Firebase 讀取", [`作業：${sheet.value}`, `班級：${label.textContent}`], "讀取"))) return "";
+    const r = await call("/api/fetch_firebase", { batch: S.batch, worksheet_id: sheet.value, class_name: cls.value });
+    await reload();
+    return importSummary(r);
+  });
+  return card("violet", "從 Firebase", h("datalist", { id: "sheets" }, WORKSHEETS.map((w) => h("option", { value: w }))),
+    h("div", { class: "row" }, "作業", sheet,
+      action("列出班級", async () => {
+        const r = await call("/api/firebase_classes", {});
+        cls.replaceChildren(...r.classes.map((c) => h("option", { value: c.class_name }, c.label)));
+        return `${r.classes.length} 個班`;
+      }), cls, read));
+}
+
+function classroomCard(reload) {
+  const course = h("select", { "aria-label": "課程" });
+  const work = h("select", { "aria-label": "作業" });
+  const qid = h("select", { "aria-label": "題號" }, h("option", { value: "doc" }, "doc"), h("option", { value: "doc2" }, "doc2"));
+  if ((S.view.qids || []).includes("doc2")) qid.value = "doc2";
+  const prompt = h("input", { class: "grow", "aria-label": "題目" });
+  const cls = h("select", { "aria-label": "限定班級" }, h("option", { value: "" }, "全部班級"));
+  course.addEventListener("change", () => work.replaceChildren());
+  return card("orange", "從 Classroom",
+    h("div", { class: "row" },
+      action("列出課程", async () => {
+        const r = await call("/api/classroom_courses", {});
+        course.replaceChildren(...r.courses.map((c) => h("option", { value: c.id }, c.name)));
+        work.replaceChildren();
+        return `${r.courses.length} 個課程`;
+      }), course,
+      action("列出作業", async () => {
+        if (!course.value) throw new Error("先選課程");
+        const r = await call("/api/classroom_coursework", { course_id: course.value });
+        work.replaceChildren(...r.coursework.map((c) => h("option", { value: c.id }, c.title)));
+        return `${r.coursework.length} 份作業`;
+      }), work),
+    h("div", { class: "row" },
+      action("列出班級", async () => {
+        const r = await call("/api/firebase_classes", {});
+        cls.replaceChildren(h("option", { value: "" }, "全部班級"), ...r.classes.map((c) => h("option", { value: c.class_name }, c.label)));
+        return `${r.classes.length} 個班`;
+      }), cls),
+    h("div", { class: "row" }, "題號", qid, "題目", prompt, action("讀取", async () => {
+      if (!course.value || !work.value) throw new Error("先選課程和作業");
+      const lines = [`作業：${work.options[work.selectedIndex].textContent}`, `課程：${course.options[course.selectedIndex].textContent}`,
+        `班級：${cls.options[cls.selectedIndex].textContent}`];
+      if (!(await ask("從 Classroom 讀取", lines, "讀取"))) return "";
+      const r = await call("/api/fetch_classroom", { batch: S.batch, course_id: course.value, coursework_id: work.value, qid: qid.value, prompt: prompt.value, class_name: cls.value });
+      await reload();
+      return importSummary(r);
+    })));
+}
+
+const score = (w) => (w.total === null || w.total === undefined || w.label === "待評" ? "" : `${w.total}／${w.max}`);
+
+function progressCard(reload) {
+  const works = S.view.works;
+  const count = {};
+  works.forEach((w) => { count[w.label] = (count[w.label] || 0) + 1; });
+  return card("", "進度",
+    h("div", { class: "row" }, Object.entries(count).map(([k, n]) => h("span", null, chip(k), ` ${n}`)),
+      action("重新整理", async () => { await reload(); return ""; }),
+      kind() === "video" ? action("重新檢查畫面", async () => {
+        const r = await call("/api/process", { batch: S.batch, retry: true });
+        await reload();
+        return `處理 ${r.done} 件`;
+      }) : null),
+    h("table", null, h("tr", null, ["班級", "座號", "姓名", "狀態", "分數", "備註"].map((t) => h("th", null, t))),
+      works.map((w) => h("tr", {
+        class: "click",
+        onclick: () => { S.tab = "review"; S.code = w.code; S.work = null; render(); openWork(w.code); },
+      }, h("td", null, w.class_name), h("td", null, w.seat), h("td", null, w.name), h("td", null, chip(w.label)),
+      h("td", null, score(w)), h("td", null, (w.problems || []).join("；"))))));
+}
+
+// ---------- 批改 ----------
+
+const eligible = () => S.view.works.filter((w) => w.has_work && w.label === "待老師確認");
+
+function reviewPage(main) {
+  const list = h("div", null, S.view.works.map((w) => h("button", {
+    type: "button", class: "person" + (w.code === S.code ? " on" : ""), "data-code": w.code,
+    onclick: async () => {
+      if (!(await leaveOk())) return;
+      S.edits = null;
+      openWork(w.code);
+    },
+  }, h("span", null, `${w.seat}號 ${w.name}`, h("br"), h("small", null, w.class_name)), chip(w.label))));
+  const n = eligible().length;
+  const bulk = action(`確認所有沒有待確認項目的作品（${n} 件）`, async () => {
+    if (dirty()) throw new Error("有改動還沒儲存");
+    const todo = eligible();
+    if (!(await ask("一次確認", [`要確認 ${todo.length} 件作品。`, ...todo.map(who)], `確認 ${todo.length} 件`))) return "";
+    const r = await call("/api/confirm", { batch: S.batch, works: todo.map((w) => ({ code: w.code, judgement_no: w.judgement_no })) });
+    await refresh();
+    return `已確認 ${r.done} 件` + (r.failed.length ? `，${r.failed.length} 件沒確認：${r.failed[0].reason}` : "");
+  }, { disabled: !n });
+  const content = h("div", { id: "content" });
+  const judge = h("div", { id: "judge" });
+  main.replaceChildren(h("div", { class: "row" }, bulk,
+    action("重新整理", async () => {
+      if (!(await leaveOk())) return "";
+      S.edits = null;
+      await refresh();
+      return "";
+    })), h("div", { class: "review" }, list, content, judge));
+  if (S.work && S.work.code === S.code) { drawContent(content); drawJudge(judge); }
+}
+
+async function refresh() {
+  await loadView();
+  if (S.code) S.work = await call("/api/work?" + qs({ batch: S.batch, code: S.code }));
+  S.edits = null;
+  render();
+}
+
+async function openWork(code) {
+  const w = S.view.works.find((x) => x.code === code);
+  S.code = code;
+  S.edits = null;
+  if (!w || !w.has_work) {
+    S.work = null;
+    render();
+    $("#content").replaceChildren(card("orange", w ? who(w) : "", "沒有作品。"));
+    return;
+  }
+  try {
+    S.work = await call("/api/work?" + qs({ batch: S.batch, code }));
+    render();
+    say("");
+  } catch (e) { say(e.message, true); }
+}
+
+const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+const seconds = (v) => (typeof v === "number" ? v : String(v).split(":").reduce((a, b) => a * 60 + Number(b), 0));
+const media = (path, extra) => `${path}?` + qs(Object.assign({ batch: S.batch, code: S.work.code }, extra));
+
+function frameStrip(frames, set, onload) {
+  return h("div", { class: "frames" + (set === "raw" ? " raw" : "") }, frames.map((f) => h("figure", {
+    "data-frame": f.id, onclick: () => seek(f.time),
+  }, h("img", { src: media("/media/frame", { id: f.id, set }), alt: f.id, onload }), `${f.id}　${clock(f.time)}`)));
+}
+
+function drawContent(box) {
+  const { package: pkg, media: m, person } = S.work;
+  const out = [h("h3", null, who(person))];
+  if (pkg.problems.length) out.push(card("orange", null, pkg.problems.map((p) => h("div", { class: "warn" }, p))));
+  if (m.video) out.push(h("video", { id: "video", controls: true, preload: "metadata", src: media("/media/video") }));
+  if (pkg.frames_state === "unchecked") {
+    let loaded = 0;
+    const release = action("看過了，放行", async () => {
+      if (!(await ask("放行畫面", ["確認畫面上沒有姓名？放行後評審看得到這些影格。"], "放行"))) return "";
+      await call("/api/release", { batch: S.batch, code: S.work.code });
+      await refresh();
+      return "已放行";
+    }, { class: "main", disabled: true });
+    const strip = h("div");
+    const show = h("button", {
+      type: "button",
+      onclick: () => {
+        show.disabled = true;
+        strip.replaceChildren(frameStrip(m.raw_frames, "raw", () => {
+          loaded += 1;
+          if (loaded === m.raw_frames.length) release.disabled = false;
+        }), release);
+      },
+    }, `看原始影格（${m.raw_frames.length} 張）`);
+    out.push(card("pink", "畫面姓名未檢查", show, strip));
+  } else if (m.frames.length) {
+    out.push(card("violet", "影格", frameStrip(m.frames, "frames")));
+  }
+  if (pkg.transcript && pkg.transcript.length) {
+    out.push(card("mint", "逐字稿", pkg.transcript.map((t) => h("div", {
+      class: "seg", "data-start": t.start, onclick: () => seek(t.start),
+    }, h("small", null, clock(t.start) + " "), h("span", { class: "body" }, t.text)))));
+  }
+  if (pkg.text && pkg.text.length) {
+    let last = null;
+    const rows = [];
+    for (const s of pkg.text) {
+      if (s.prompt && s.qid !== last) rows.push(h("div", { class: "prompt" }, s.prompt));
+      last = s.qid || null;
+      rows.push(h("div", { class: "seg", "data-seg": s.at }, h("small", null, s.at + " "), h("span", { class: "body" }, s.text)));
+    }
+    out.push(card("mint", "作品內容", rows));
+  }
+  box.replaceChildren(...out);
+}
+
+function seek(t) {
+  const v = $("#video");
+  if (!v) return;
+  const go = () => { v.pause(); v.currentTime = t; };
+  if (v.readyState) go(); else v.addEventListener("loadedmetadata", go, { once: true });
+  v.scrollIntoView({ block: "nearest" });
+}
+
+// 忽略空白與全半形差異，回傳 quote 在原文的 [起, 迄)
+function locate(text, quote) {
+  let norm = "";
+  const at = [];
+  for (let i = 0; i < text.length; i += 1) {
+    for (const c of text[i].normalize("NFKC")) if (!/\s/.test(c)) { norm += c; at.push(i); }
+  }
+  const q = String(quote).normalize("NFKC").replace(/\s+/g, "");
+  const p = q ? norm.indexOf(q) : -1;
+  return p < 0 ? null : [at[p], at[p + q.length - 1] + 1];
+}
+
+function clearHits() {
+  document.querySelectorAll("#content .hit").forEach((n) => n.classList.remove("hit"));
+  document.querySelectorAll("#content .body").forEach((n) => { n.textContent = n.textContent; });
+}
+
+function showEvidence(ev) {
+  clearHits();
+  if (ev.frame !== undefined) {
+    const f = S.work.media.frames.find((x) => x.id === ev.frame);
+    const fig = document.querySelector(`#content figure[data-frame="${CSS.escape(String(ev.frame))}"]`);
+    if (fig) { fig.classList.add("hit"); fig.scrollIntoView({ block: "nearest" }); }
+    if (f) seek(f.time);
+  }
+  if (ev.time !== undefined) seek(seconds(ev.time));
+  let target = ev.segment !== undefined ? document.querySelector(`#content [data-seg="${CSS.escape(String(ev.segment))}"]`) : null;
+  let range = null;
+  if (ev.quote !== undefined) {
+    const pool = target ? [target] : [...document.querySelectorAll("#content .seg")];
+    for (const node of pool) {
+      range = locate(node.querySelector(".body").textContent, ev.quote);
+      if (range) { target = node; break; }
+    }
+  }
+  if (!target) return;
+  target.classList.add("hit");
+  if (range) {
+    const body = target.querySelector(".body");
+    const t = body.textContent;
+    body.replaceChildren(t.slice(0, range[0]), h("mark", null, t.slice(range[0], range[1])), t.slice(range[1]));
+  }
+  if (target.dataset.start !== undefined && ev.time === undefined) seek(Number(target.dataset.start));
+  target.scrollIntoView({ block: "center" });
+}
+
+function evidence(list) {
+  const arr = Array.isArray(list) ? list : list ? [list] : [];
+  return arr.filter((e) => e && typeof e === "object").map((ev) => {
+    const parts = [];
+    if (ev.time !== undefined) parts.push(`時間 ${typeof ev.time === "number" ? clock(ev.time) : ev.time}`);
+    if (ev.frame !== undefined) parts.push(`影格 ${ev.frame}`);
+    if (ev.page !== undefined) parts.push(`第 ${ev.page} 頁`);
+    if (ev.segment !== undefined) parts.push(`段落 ${ev.segment}`);
+    if (ev.quote !== undefined) parts.push(`「${ev.quote}」`);
+    return h("button", { type: "button", class: "ev", title: parts.join(" "), onclick: () => showEvidence(ev) }, parts.join(" "));
+  });
+}
+
+const RESULT = { yes: "做到", no: "沒做到", unsure: "不確定" };
+const METRIC = [[/^duration = (.*)$/, "長度 $1 秒"], [/^chars = (.*)$/, "字數 $1"], [/^segments = (.*)$/, "段落數 $1"]];
+const note = (n) => METRIC.reduce((s, [re, to]) => s.replace(re, to), String(n));
+
+function dirty() {
+  if (!S.edits) return false;
+  const c = changes();
+  return c.items.length > 0 || c.praise !== null || c.suggestion !== null;
+}
+
+function changes() {
+  const items = [];
+  for (const e of S.edits.items) {
+    const points = e.points ? e.points.value.trim() : "";
+    const comment = e.comment.value;
+    const scoreChanged = e.points !== null && points !== e.before.points;
+    if (!scoreChanged && comment === e.before.comment) continue;
+    const keep = e.points !== null && points !== "" && (scoreChanged || e.row.source === "teacher" || e.row.status === "待確認");
+    items.push({ id: e.row.id, points: keep ? Number(points) : null, comment });
+  }
+  const val = (e) => (e.input.value === e.before ? null : e.input.value);
+  return { items, praise: val(S.edits.praise), suggestion: val(S.edits.suggestion) };
+}
+
+async function save() {
+  if (!dirty()) return false;
+  const c = changes();
+  await call("/api/save", Object.assign({ batch: S.batch, code: S.work.code }, c));
+  return true;
+}
+
+function itemCard(row) {
+  const comment = h("textarea", { rows: 2, value: row.comment || "", "aria-label": row.title + " 評語" });
+  let points = null;
+  if (row.mode !== "feedback") {
+    points = h("input", { class: "score", type: "number", min: 0, max: row.max, step: 1, "aria-label": row.title + " 得分",
+      value: row.points === null || row.points === undefined ? "" : String(row.points) });
+  }
+  S.edits.items.push({ row, points, comment, before: { points: points ? points.value : "", comment: comment.value } });
+  const pending = row.status === "待確認";
+  const head = h("div", { class: "row" }, h("h3", null, row.title), points ? [points, `／${row.max}`] : null,
+    row.mode === "levels" && Number.isInteger(row.level) ? h("span", null, `等級 ${row.level}`) : null,
+    pending ? h("span", { class: "chip s-check" }, "待確認") : null,
+    row.source === "teacher" ? h("span", { class: "chip s-done" }, "老師改分") : null,
+    pending && points ? h("button", { type: "button", onclick: (e) => {
+      if (points.value === "") return say("先填分數。", true);
+      S.edits.force.add(row.id);
+      e.target.disabled = true;
+      say("按「儲存」或「確認」後採用。");
+    } }, "採用這個分數") : null,
+    row.source === "teacher" ? action("撤銷改分", async () => {
+      await save();
+      await call("/api/save", { batch: S.batch, code: S.work.code, items: [{ id: row.id, points: null, comment: null }] });
+      await refresh();
+      return "已撤銷";
+    }) : null);
+  // 檢核點自己會顯示原因，上面不重複列「代號：原因」
+  const notes = (row.notes || []).filter((n) => !(row.checks || []).some((c) => String(n).startsWith(c.id + "："))).map((n) => h("div", { class: pending ? "warn" : "" }, note(n)));
+  const checks = (row.checks || []).map((c) => h("div", { class: "check" },
+    h("div", null, `${c.desc}（${c.points}／${c.max}）${RESULT[c.result] || "沒有作答"}`),
+    c.problem && c.problem !== RESULT[c.result] ? h("div", { class: "warn" }, c.problem) : null,
+    c.comment ? h("div", null, c.comment) : null,
+    h("div", { class: "row" }, evidence(c.evidence))));
+  return h("section", { class: "card " + (pending ? "orange" : "") }, head, notes, checks,
+    h("div", { class: "row" }, evidence(row.evidence)), comment);
+}
+
+function drawJudge(box) {
+  const { state, package: pkg, code } = S.work;
+  S.edits = { items: [], force: new Set() };
+  const praise = h("textarea", { rows: 3, value: state.praise || "", "aria-label": "做到什麼" });
+  const suggestion = h("textarea", { rows: 3, value: state.suggestion || "", "aria-label": "可以改的地方" });
+  S.edits.praise = { input: praise, before: praise.value };
+  S.edits.suggestion = { input: suggestion, before: suggestion.value };
+  const saveBtn = action("儲存", async () => {
+    const forced = forcedItems();
+    const saved = await save();
+    if (forced.length) await call("/api/save", { batch: S.batch, code, items: forced });
+    if (!saved && !forced.length) return "沒有改動";
+    await refresh();
+    return "已儲存";
+  });
+  const confirmBtn = state.confirmed
+    ? action("取消確認", async () => {
+      await call("/api/confirm", { batch: S.batch, works: [{ code }], confirmed: false });
+      await refresh();
+      return "已取消確認";
+    })
+    : action("確認", async () => {
+      const forced = forcedItems();
+      await save();
+      if (forced.length) await call("/api/save", { batch: S.batch, code, items: forced });
+      const r = await call("/api/confirm", { batch: S.batch, works: [{ code, judgement_no: state.judgement_no }] });
+      await refresh();
+      if (!r.done) throw new Error(r.failed[0].reason);
+      return "已確認";
+    }, { class: "main" });
+  const bar = h("div", { class: "bar" }, h("h3", null, `總分 ${state.total}／${state.max}`), chip(state.label), saveBtn, confirmBtn);
+  box.replaceChildren(bar,
+    state.stale ? card("pink", null, "作品或規準已更新，需要重評。") : "",
+    ...state.items.map(itemCard),
+    card("mint", "給學生的兩句話", h("div", null, "做到什麼"), praise, h("div", null, "可以改的地方"), suggestion));
+}
+
+// 按過「採用這個分數」但內容沒改的項目
+function forcedItems() {
+  const changed = new Set(changes().items.map((i) => i.id));
+  return S.edits.items.filter((e) => e.points && S.edits.force.has(e.row.id) && !changed.has(e.row.id) && e.points.value !== "")
+    .map((e) => ({ id: e.row.id, points: Number(e.points.value), comment: e.comment.value }));
+}
+
+// ---------- 匯出 ----------
+
+function exportPage() {
+  const works = S.view.works;
+  const done = works.filter((w) => w.confirmed).length;
+  const links = h("div");
+  return [card("mint", "匯出", h("div", null, `已確認 ${done}／${works.length} 人。`),
+    S.view.draft ? h("div", { class: "warn" }, "規準還是草稿。") : null,
+    action("匯出 Excel 與 Word", async () => {
+      const r = await call("/api/export", { batch: S.batch });
+      links.replaceChildren(h("div", null, `存到 ${r.folder}`),
+        ...r.files.map((f) => h("div", null, h("a", { href: "/download?" + qs({ id: f.id }), download: f.name }, f.name))),
+        r.confirmed ? "" : h("div", { class: "warn" }, "沒有已確認的作品，沒有做 Word。"));
+      return "匯出完成";
+    }, { class: "main" }), links)];
+}
+
+window.addEventListener("beforeunload", (e) => { if (dirty()) e.preventDefault(); });
+$("#batch").addEventListener("change", async (e) => {
+  const id = e.target.value;
+  if (!(await leaveOk())) { e.target.value = S.batch; return; }
+  try { say(""); await selectBatch(id); } catch (err) { say(err.message, true); }
+});
+
+(async () => {
+  try {
+    S.rubrics = await call("/api/rubrics");
+    await loadBatches();
+    const last = sessionStorage.getItem("batch") || "";
+    if (last && [...$("#batch").options].some((o) => o.value === last)) await selectBatch(last);
+    else render();
+  } catch (e) { say(e.message, true); }
+})();
