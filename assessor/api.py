@@ -6,7 +6,7 @@
 import re
 from pathlib import Path
 
-from . import ingest, redact, store
+from . import ingest, redact, rubric, store
 from .common import AssessorError, batch_dir, work_dir
 from .identity import MAP_NAME, new_work_code
 from .identity_read import read_map
@@ -92,6 +92,13 @@ def _save_mapping(batch: str, mapping: dict, old_names: set):
 def create_batch(title: str, rubric_id: str) -> str:
     """title 只給老師看（不會進 MCP）。回傳批次代號 B-XXXXXX。"""
     return store.create_batch(title, rubric_id)
+
+
+def list_rubrics() -> list[dict]:
+    """[{id,title,kind,draft,qids}]；壞掉的規準檔不列。"""
+    return [{"id": r["id"], "title": r["title"], "kind": r["kind"], "draft": bool(r.get("draft")),
+             "qids": [i["qid"] for i in r["items"] if i.get("qid")]}
+            for r, _ in rubric.available().values()]
 
 
 def list_batches() -> list[dict]:
@@ -250,14 +257,20 @@ def media_paths(batch: str, code: str) -> dict:
 def list_works_with_identity(batch: str) -> list[dict]:
     """名單上每個人一列（依班級、座號排序）；has_work=False 代表沒交。"""
     have = set(store.codes(batch))
+    final_max = rubric.final_max(store.batch_rubric(batch))
     out = []
     for code, p in _mapping(batch)["people"].items():
-        row = {"code": code, "has_work": code in have, "label": "未繳", **p}
+        row = {"code": code, "has_work": code in have, "label": "未繳", "final": None, "final_max": final_max,
+               "judgement_no": 0, "teacher_total": None, "teacher_reason": "", "teacher_blind": None,
+               "robot_total": None, "robot_final": None, "robot_pending": 0, **p}
         if code in have:
             pkg, st = store.load_package(batch, code), store.work_state(batch, code)
             row.update(kind=pkg["kind"], status=pkg["status"], problems=pkg["problems"],
                        frames_state=pkg.get("frames_state"), label=st["label"], total=st["total"], max=st["max"],
-                       pending=st["pending"], confirmed=st["confirmed"], stale=st["stale"])
+                       pending=st["pending"], confirmed=st["confirmed"], stale=st["stale"], final=st["final"],
+                       judgement_no=st["judgement_no"],
+                       **{k: st[k] for k in ("teacher_total", "teacher_reason", "teacher_blind", "robot_total",
+                                             "robot_final", "robot_pending")})
         out.append(row)
     return sorted(out, key=lambda r: (r["class_name"], int(r["seat"]) if r["seat"].isdigit() else 0, r["seat"]))
 
@@ -274,30 +287,75 @@ def set_teacher_score(batch: str, code: str, item_id: str, points=None, comment=
     store.set_teacher_score(batch, code, item_id, points, comment)
 
 
+def set_teacher_total(batch: str, code: str, score: int | None, reason: str = "", blind: bool = False):
+    """老師直接給總分（0～100 整數），就是最後分數；None 代表清除。"""
+    store.set_teacher_total(batch, code, score, reason, blind)
+
+
+def comparison(batch: str) -> dict:
+    """老師給過總分的作品和機器人比較（含姓名，只給本機頁面與匯出）。
+    {rows:[{class_name,seat,name,code,teacher,robot,diff,gap,reason,blind,robot_total,robot_pending}],
+     count, compared, mean_gap, mean_diff}。diff = 老師 - 機器人；差距大的排前面。"""
+    rows = []
+    for w in list_works_with_identity(batch):
+        if w["teacher_total"] is None:
+            continue
+        diff = None if w["robot_final"] is None else w["teacher_total"] - w["robot_final"]
+        rows.append({"class_name": w["class_name"], "seat": w["seat"], "name": w["name"], "code": w["code"],
+                     "teacher": w["teacher_total"], "robot": w["robot_final"], "diff": diff,
+                     "gap": None if diff is None else abs(diff), "reason": w["teacher_reason"],
+                     "blind": w["teacher_blind"], "robot_total": w["robot_total"], "robot_pending": w["robot_pending"]})
+    rows.sort(key=lambda x: -1 if x["gap"] is None else x["gap"], reverse=True)
+    both = [x["diff"] for x in rows if x["diff"] is not None]
+    return {"rows": rows, "count": len(rows), "compared": len(both),
+            "mean_gap": round(sum(map(abs, both)) / len(both), 1) if both else None,
+            "mean_diff": round(sum(both) / len(both), 1) if both else None}
+
+
+def calibration(batch: str) -> dict:
+    """調整規準用：只有代號、兩邊分數、機器人逐項判斷、老師理由（已遮姓名），不含姓名座號班級。"""
+    result = comparison(batch)
+    mapping = _mapping(batch)
+    names, extra = _names(mapping), _extras(mapping)
+    rows = []
+    for x in result.pop("rows"):
+        history = store.judgement_history(batch, x["code"])
+        items = history[-1]["result"]["items"] if history else []
+        rows.append({k: x[k] for k in ("code", "teacher", "robot", "diff", "gap", "blind", "robot_total",
+                                       "robot_pending")})
+        rows[-1]["reason"] = redact.mask(x["reason"], names, extra)
+        rows[-1]["items"] = [{"id": i["id"], "title": i["title"], "status": i["status"], "points": i["points"],
+                              "max": i["max"], "level": i.get("level"),
+                              "checks": [{k: c[k] for k in ("id", "desc", "result", "points", "max")}
+                                         for c in i.get("checks") or []]} for i in items]
+    return {"batch": batch, "rubric": store.get_batch(batch)["rubric"], **result, "rows": rows}
+
+
 def set_teacher_feedback(batch: str, code: str, praise: str | None = None, suggestion: str | None = None):
     """改回饋單上的「做到什麼」「可以改的地方」。"""
     store.set_teacher_feedback(batch, code, praise, suggestion)
 
 
-def confirm_work(batch: str, code: str, confirmed: bool = True):
-    """有待確認項目時不能確認。"""
-    store.confirm_work(batch, code, confirmed)
+def confirm_work(batch: str, code: str, confirmed: bool = True, expected_no: int | None = None):
+    """有待確認項目時不能確認。expected_no 是畫面上看到的 judgement_no，中途重評就不確認。"""
+    store.confirm_work(batch, code, confirmed, expected_no)
 
 
 def export_data(batch: str) -> dict:
     """匯出用彙整。{batch, rubric:{id,title,draft,max,items:[{id,title,mode,max}]}, rows:[...]}。
-    rows 每人一列：class_name, seat, name, code, has_work, label, confirmed, total, max, pending, items, praise,
+    rows 每人一列：class_name, seat, name, code, has_work, label, confirmed, total, max, final, final_max, pending, items, praise,
     suggestion, problems。Word 只能用 confirmed=True 的列；回饋單不要放 code。
     寫 Excel 時，任何以 = + - @ 開頭的字串要當純文字（姓名、評語、回饋都算）。"""
     info, r = store.get_batch(batch), store.batch_rubric(batch)
     rows = []
     for p in list_works_with_identity(batch):
         row = {k: p.get(k) for k in ("class_name", "seat", "name", "code", "has_work", "label")}
-        row.update(confirmed=False, total=None, max=None, pending=[], items=[], praise="", suggestion="",
+        row.update(confirmed=False, total=None, max=None, final=None, final_max=p["final_max"], pending=[], items=[],
+                   praise="", suggestion="",
                    problems=p.get("problems", []))
         if p["has_work"]:
             st = store.work_state(batch, p["code"])
-            row.update({k: st[k] for k in ("confirmed", "max", "pending", "items", "praise", "suggestion")})
+            row.update({k: st[k] for k in ("confirmed", "max", "final", "pending", "items", "praise", "suggestion")})
             row["total"] = st["total"] if st["judged"] or any(i.get("source") for i in st["items"]) else None
         rows.append(row)
     return {"batch": info, "rows": rows,

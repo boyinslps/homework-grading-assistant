@@ -1,8 +1,13 @@
 "use strict";
 // 所有學生內容一律用 textContent／文字節點輸出，不用 innerHTML。
-const TOKEN = document.querySelector('meta[name="token"]').content;
+let token = document.querySelector('meta[name="token"]').content;
 const $ = (s) => document.querySelector(s);
 const S = { tab: "batch", batch: "", view: null, code: "", work: null, rubrics: [], edits: null };
+S.hide = localStorage.getItem("hide") === "1";
+const seenKey = (code) => `seen:${S.batch}:${code}`;
+// 「先不看機器人分數」打開時，老師還沒給分的作品蓋住
+const covered = (w) => S.hide && w.has_work && w.teacher_total === null;
+const stateChip = (w) => (covered(w) ? h("span", { class: "chip s-todo" }, "還沒給分") : chip(w.label));
 const WORKSHEETS = ["g5-L05-fri", "g5-L05", "g5-L06"];
 
 function h(tag, props, ...kids) {
@@ -30,18 +35,21 @@ function say(text, isError) {
   box.className = isError ? "error" : "";
 }
 
-async function call(path, body) {
-  const opt = { headers: { "X-Token": TOKEN } };
-  if (body !== undefined) {
-    opt.method = "POST";
-    opt.headers["Content-Type"] = "application/json";
-    opt.body = JSON.stringify(body);
+// 程式重開過、頁面權杖過期時，自己換新的再送一次（沒儲存的改動不會掉）
+async function send(path, opt, retried) {
+  const res = await fetch(path, Object.assign({}, opt, { headers: Object.assign({ "X-Token": token }, opt.headers) }));
+  if (res.status === 403 && !retried) {
+    const page = await (await fetch("/")).text();
+    token = new DOMParser().parseFromString(page, "text/html").querySelector('meta[name="token"]').content;
+    return send(path, opt, true);
   }
-  const res = await fetch(path, opt);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "連線失敗");
   return data;
 }
+
+const call = (path, body) => send(path, body === undefined ? {}
+  : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 // 按鈕動作：執行中停用，錯誤顯示在上方
 function action(label, fn, props) {
@@ -158,7 +166,7 @@ function batchPage() {
   const sources = kind() === "video" ? [linkCard(reload), fileCard(reload, ".mp4", "選 MP4")]
     : [fileCard(reload, ".txt,.md", "選 .txt／.md"), firebaseCard(reload), classroomCard(reload)];
   out.push(h("div", { class: "cols" }, h("div", null, rosterCard, sources.slice(0, 1)), h("div", null, sources.slice(1))));
-  out.push(progressCard(reload));
+  out.push(progressCard(reload), compareCard());
   return out;
 }
 
@@ -205,10 +213,13 @@ function fileCard(reload, accept, label) {
     for (const r of rows) {
       const w = S.view.works[Number(r.sel.value)];
       say(`處理第 ${done + failed.length + 1}／${rows.length} 個檔案…`);
-      const res = await fetch("/api/upload?" + qs({ batch: S.batch, class_name: w.class_name, seat: w.seat, filename: r.file.name }),
-        { method: "POST", headers: { "X-Token": TOKEN }, body: r.file });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) done += 1; else failed.push(`${who(w)}：${data.error || "上傳失敗"}`);
+      try {
+        await send("/api/upload?" + qs({ batch: S.batch, class_name: w.class_name, seat: w.seat, filename: r.file.name }),
+          { method: "POST", body: r.file });
+        done += 1;
+      } catch (e) {
+        failed.push(`${who(w)}：${e.message}`);
+      }
     }
     await reload();
     return `完成 ${done} 件` + failed.map((f) => "；" + f).join("");
@@ -280,12 +291,18 @@ function classroomCard(reload) {
     })));
 }
 
-const score = (w) => (w.total === null || w.total === undefined || w.label === "待評" ? "" : `${w.total}／${w.max}`);
+// 主要顯示換算分，原始分放旁邊小字
+function score(w) {
+  if (!w.has_work || covered(w)) return "";
+  if (w.teacher_total !== null) return [h("b", null, String(w.teacher_total)), " ", h("small", null, "老師給的")];
+  if (w.label === "待評") return "";
+  return [h("b", null, w.final === null ? "—" : String(w.final)), " ", h("small", null, `原始 ${w.total}／${w.max}`)];
+}
 
 function progressCard(reload) {
   const works = S.view.works;
   const count = {};
-  works.forEach((w) => { count[w.label] = (count[w.label] || 0) + 1; });
+  works.forEach((w) => { const l = covered(w) ? "還沒給分" : w.label; count[l] = (count[l] || 0) + 1; });
   return card("", "進度",
     h("div", { class: "row" }, Object.entries(count).map(([k, n]) => h("span", null, chip(k), ` ${n}`)),
       action("重新整理", async () => { await reload(); return ""; }),
@@ -298,13 +315,27 @@ function progressCard(reload) {
       works.map((w) => h("tr", {
         class: "click",
         onclick: () => { S.tab = "review"; S.code = w.code; S.work = null; render(); openWork(w.code); },
-      }, h("td", null, w.class_name), h("td", null, w.seat), h("td", null, w.name), h("td", null, chip(w.label)),
+      }, h("td", null, w.class_name), h("td", null, w.seat), h("td", null, w.name), h("td", null, stateChip(w)),
       h("td", null, score(w)), h("td", null, (w.problems || []).join("；"))))));
+}
+
+function compareCard() {
+  const c = S.view.compare;
+  const lean = c.mean_diff === null ? "" : c.mean_diff === 0 ? "老師和機器人平均一樣"
+    : `老師平均比機器人${c.mean_diff > 0 ? "高" : "低"} ${Math.abs(c.mean_diff)} 分`;
+  const summary = c.count ? `老師評了 ${c.count} 件。` + (c.compared ? `平均差距 ${c.mean_gap} 分，${lean}。` : "機器人還沒評這些作品。")
+    : "在批改頁填「我給的總分」後，這裡會列出和機器人的差別。";
+  return card("violet", "比較（老師和機器人）", h("div", null, summary),
+    c.count ? h("table", null, h("tr", null, ["班級", "座號", "姓名", "老師", "機器人", "差距", "老師的理由"].map((t) => h("th", null, t))),
+      c.rows.map((r) => h("tr", null, h("td", null, r.class_name), h("td", null, r.seat), h("td", null, r.name),
+        h("td", null, r.teacher),
+        h("td", null, r.robot === null ? "還沒評" : r.robot, r.robot_pending ? h("small", null, `（${r.robot_pending} 項不確定）`) : null),
+        h("td", null, r.gap === null ? "—" : r.gap), h("td", null, r.reason)))) : null);
 }
 
 // ---------- 批改 ----------
 
-const eligible = () => S.view.works.filter((w) => w.has_work && w.label === "待老師確認");
+const eligible = () => S.view.works.filter((w) => w.has_work && w.label === "待老師確認" && !covered(w));
 
 function reviewPage(main) {
   const list = h("div", null, S.view.works.map((w) => h("button", {
@@ -314,7 +345,8 @@ function reviewPage(main) {
       S.edits = null;
       openWork(w.code);
     },
-  }, h("span", null, `${w.seat}號 ${w.name}`, h("br"), h("small", null, w.class_name)), chip(w.label))));
+  }, h("span", null, `${w.seat}號 ${w.name}`, h("br"), h("small", null, w.class_name)),
+    h("span", { class: "right" }, stateChip(w), h("br"), score(w)))));
   const n = eligible().length;
   const bulk = action(`確認所有沒有待確認項目的作品（${n} 件）`, async () => {
     if (dirty()) throw new Error("有改動還沒儲存");
@@ -326,7 +358,17 @@ function reviewPage(main) {
   }, { disabled: !n });
   const content = h("div", { id: "content" });
   const judge = h("div", { id: "judge" });
-  main.replaceChildren(h("div", { class: "row" }, bulk,
+  const hide = h("input", {
+    type: "checkbox", checked: S.hide,
+    onchange: async (e) => {
+      if (!(await leaveOk())) { e.target.checked = S.hide; return; }
+      S.hide = e.target.checked;
+      localStorage.setItem("hide", S.hide ? "1" : "0");
+      S.edits = null;
+      render();
+    },
+  });
+  main.replaceChildren(h("div", { class: "row" }, h("label", { class: "toggle" }, hide, " 先不看機器人分數"), bulk,
     action("重新整理", async () => {
       if (!(await leaveOk())) return "";
       S.edits = null;
@@ -490,7 +532,7 @@ const note = (n) => METRIC.reduce((s, [re, to]) => s.replace(re, to), String(n))
 function dirty() {
   if (!S.edits) return false;
   const c = changes();
-  return c.items.length > 0 || c.praise !== null || c.suggestion !== null;
+  return c.items.length > 0 || c.praise !== null || c.suggestion !== null || Boolean(c.overall);
 }
 
 function changes() {
@@ -501,10 +543,60 @@ function changes() {
     const scoreChanged = e.points !== null && points !== e.before.points;
     if (!scoreChanged && comment === e.before.comment) continue;
     const keep = e.points !== null && points !== "" && (scoreChanged || e.row.source === "teacher" || e.row.status === "待確認");
-    items.push({ id: e.row.id, points: keep ? Number(points) : null, comment });
+    items.push({ id: e.row.id, points: keep ? Number(points) : null, comment: teacherComment(e) });
   }
-  const val = (e) => (e.input.value === e.before ? null : e.input.value);
-  return { items, praise: val(S.edits.praise), suggestion: val(S.edits.suggestion) };
+  const val = (e) => (!e || e.input.value === e.before ? null : e.input.value);
+  const out = { items, praise: val(S.edits.praise), suggestion: val(S.edits.suggestion) };
+  const o = S.edits.overall;
+  const text = o.score.value.trim();
+  if (text !== o.before.score || (text && o.reason.value !== o.before.reason)) {
+    out.overall = { score: text === "" ? null : Number(text), reason: o.reason.value,
+      blind: S.hide && !localStorage.getItem(seenKey(S.work.code)) };
+  }
+  return out;
+}
+
+const teacherComment = (e) => (e.comment.value !== e.before.comment || e.row.comment_source === "teacher" ? e.comment.value : null);
+
+// 和程式端同一個算法：整數運算、0.5 進位
+const convert = (scale, total, full) => (scale
+  ? scale.min + Math.floor((2 * (scale.max - scale.min) * total + full) / (2 * full)) : total);
+
+// 打字時就更新分數
+function showScore() {
+  const box = $("#score");
+  const { state, package: pkg } = S.work;
+  const mine = S.edits.overall.score.value.trim();
+  const unsaved = mine !== S.edits.overall.before.score;
+  if (mine !== "") {
+    const robot = state.robot_final === null ? "機器人還沒評" : `機器人 ${state.robot_final}`;
+    box.replaceChildren(`分數 ${mine} `, h("small", null, `老師給的${unsaved ? "（未儲存）" : ""}・${robot}`));
+    return;
+  }
+  if (state.teacher_total !== null) {
+    box.replaceChildren("分數 — ", h("small", null, "已清掉總分，按「儲存」後生效"));
+    return;
+  }
+  if (S.edits.covered) {
+    box.replaceChildren("分數 — ", h("small", null, "先給你的分數"));
+    return;
+  }
+  let total = 0;
+  let open = 0;
+  let changed = false;
+  for (const e of S.edits.items) {
+    if (!e.points) continue;
+    const v = e.points.value === "" ? null : Number(e.points.value);
+    const edited = e.points.value !== e.before.points;
+    const valid = v !== null && Number.isInteger(v) && v >= 0 && v <= e.row.max;
+    changed = changed || edited || S.edits.force.has(e.row.id);
+    total += valid ? v : 0;
+    if (!valid || (e.row.status === "待確認" && !edited && !S.edits.force.has(e.row.id))) open += 1;
+  }
+  let final = state.final;
+  if (changed) final = open || pkg.status === "unreadable" ? null : convert(state.scale, total, state.max);
+  box.replaceChildren(`分數 ${final === null ? "—" : final} `,
+    h("small", null, `原始 ${changed ? total : state.total}／${state.max}${changed ? "（未儲存）" : ""}`));
 }
 
 async function save() {
@@ -522,6 +614,7 @@ function itemCard(row) {
       value: row.points === null || row.points === undefined ? "" : String(row.points) });
   }
   S.edits.items.push({ row, points, comment, before: { points: points ? points.value : "", comment: comment.value } });
+  if (points) points.addEventListener("input", showScore);
   const pending = row.status === "待確認";
   const head = h("div", { class: "row" }, h("h3", null, row.title), points ? [points, `／${row.max}`] : null,
     row.mode === "levels" && Number.isInteger(row.level) ? h("span", null, `等級 ${row.level}`) : null,
@@ -530,6 +623,7 @@ function itemCard(row) {
     pending && points ? h("button", { type: "button", onclick: (e) => {
       if (points.value === "") return say("先填分數。", true);
       S.edits.force.add(row.id);
+      showScore();
       e.target.disabled = true;
       say("按「儲存」或「確認」後採用。");
     } }, "採用這個分數") : null,
@@ -552,12 +646,43 @@ function itemCard(row) {
 
 function drawJudge(box) {
   const { state, package: pkg, code } = S.work;
-  S.edits = { items: [], force: new Set() };
+  const hidden = S.hide && state.teacher_total === null;
+  S.edits = { items: [], force: new Set(), covered: hidden };
+  if (!hidden) localStorage.setItem(seenKey(code), "1");
+  const mine = h("input", { class: "score", type: "number", min: 0, max: 100, step: 1, "aria-label": "我給的總分",
+    value: state.teacher_total === null ? "" : String(state.teacher_total) });
+  const why = h("input", { class: "grow", maxlength: 200, value: state.teacher_reason, "aria-label": "一句理由" });
+  S.edits.overall = { score: mine, reason: why, before: { score: mine.value, reason: why.value } };
+  mine.addEventListener("input", showScore);
   const praise = h("textarea", { rows: 3, value: state.praise || "", "aria-label": "做到什麼" });
   const suggestion = h("textarea", { rows: 3, value: state.suggestion || "", "aria-label": "可以改的地方" });
-  S.edits.praise = { input: praise, before: praise.value };
-  S.edits.suggestion = { input: suggestion, before: suggestion.value };
+  if (!hidden) {
+    S.edits.praise = { input: praise, before: praise.value };
+    S.edits.suggestion = { input: suggestion, before: suggestion.value };
+  }
+  const checkMine = () => {
+    const v = mine.value.trim();
+    if (mine.validity.badInput || (v !== "" && !(Number.isInteger(Number(v)) && v >= 0 && v <= 100))) {
+      throw new Error("總分要填 0 到 100 的整數");
+    }
+  };
+  const mineCard = h("section", { class: "card violet" },
+    h("div", { class: "row" }, h("h3", null, "我給的總分"), mine, "（0～100）"),
+    h("div", { class: "row" }, "一句理由（可不填）", why),
+    h("div", { class: "row" }, action("存我的分數", async () => {
+      checkMine();
+      if (mine.value.trim() === "" && state.teacher_total === null) throw new Error("先填分數");
+      await save();
+      await refresh();
+      return "已儲存";
+    }, { class: "main" }), state.teacher_total === null ? null : action("清除", async () => {
+      mine.value = "";
+      await save();
+      await refresh();
+      return "已清除";
+    })));
   const saveBtn = action("儲存", async () => {
+    checkMine();
     const forced = forcedItems();
     const saved = await save();
     if (forced.length) await call("/api/save", { batch: S.batch, code, items: forced });
@@ -572,26 +697,35 @@ function drawJudge(box) {
       return "已取消確認";
     })
     : action("確認", async () => {
+      checkMine();
       const forced = forcedItems();
       await save();
       if (forced.length) await call("/api/save", { batch: S.batch, code, items: forced });
       const r = await call("/api/confirm", { batch: S.batch, works: [{ code, judgement_no: state.judgement_no }] });
       await refresh();
-      if (!r.done) throw new Error(r.failed[0].reason);
-      return "已確認";
+      if (r.done) return "已確認";
+      if (r.failed[0].reason.includes("剛剛有更新")) return "這件剛重新評過，已換成新結果，看一下再按一次「確認」。";
+      throw new Error(r.failed[0].reason);
     }, { class: "main" });
-  const bar = h("div", { class: "bar" }, h("h3", null, `總分 ${state.total}／${state.max}`), chip(state.label), saveBtn, confirmBtn);
-  box.replaceChildren(bar,
+  const bar = h("div", { class: "bar" }, h("h3", { id: "score" }), chip(state.label), saveBtn, confirmBtn);
+  if (hidden) {
+    box.replaceChildren(h("div", { class: "bar" }, h("h3", { id: "score" })), mineCard,
+      h("div", null, "存好你的分數後，才會顯示機器人的評分。"));
+    showScore();
+    return;
+  }
+  box.replaceChildren(bar, mineCard,
     state.stale ? card("pink", null, "作品或規準已更新，需要重評。") : "",
     ...state.items.map(itemCard),
     card("mint", "給學生的兩句話", h("div", null, "做到什麼"), praise, h("div", null, "可以改的地方"), suggestion));
+  showScore();
 }
 
 // 按過「採用這個分數」但內容沒改的項目
 function forcedItems() {
   const changed = new Set(changes().items.map((i) => i.id));
   return S.edits.items.filter((e) => e.points && S.edits.force.has(e.row.id) && !changed.has(e.row.id) && e.points.value !== "")
-    .map((e) => ({ id: e.row.id, points: Number(e.points.value), comment: e.comment.value }));
+    .map((e) => ({ id: e.row.id, points: Number(e.points.value), comment: teacherComment(e) }));
 }
 
 // ---------- 匯出 ----------

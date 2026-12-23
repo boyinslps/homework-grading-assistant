@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import api, export, rubric
+from . import api, export
 from .common import FRAME_RE, AssessorError
 
 HOST, PORT = "127.0.0.1", 8795
@@ -99,14 +99,9 @@ def batch_view(batch: str) -> dict:
     info = next((b for b in api.list_batches() if b["id"] == batch), None)
     if not info:
         raise AssessorError("找不到這個批次")
-    works = api.list_works_with_identity(batch)
-    for w in works:
-        if w["has_work"]:
-            w["judgement_no"] = api.get_judgement(batch, w["code"])["state"]["judgement_no"]
-    r = rubric.available().get(info["rubric"])
-    return {"batch": info, "works": works,
-            "qids": [i["qid"] for i in r[0]["items"] if i.get("qid")] if r else [],
-            "rubric_title": r[0]["title"] if r else info["rubric"], "draft": bool(r and r[0].get("draft"))}
+    r = next((x for x in api.list_rubrics() if x["id"] == info["rubric"]), None)
+    return {"batch": info, "works": api.list_works_with_identity(batch), "compare": api.comparison(batch), "qids": r["qids"] if r else [],
+            "rubric_title": r["title"] if r else info["rubric"], "draft": bool(r and r["draft"])}
 
 
 def work_view(batch: str, code: str) -> dict:
@@ -161,11 +156,8 @@ def confirm(batch: str, works: list, confirmed: bool = True) -> dict:
     for w in works:
         try:
             code = str(w.get("code"))
-            if confirmed:
-                state = api.get_judgement(batch, code)["state"]
-                if state["judgement_no"] != w.get("judgement_no"):
-                    raise AssessorError("內容剛剛有更新，請重新看過再確認")
-            api.confirm_work(batch, code, confirmed)
+            seen = w.get("judgement_no")
+            api.confirm_work(batch, code, confirmed, seen if isinstance(seen, int) else -1)
             done += 1
         except AssessorError as e:
             failed.append({"code": str(w.get("code")), "reason": str(e)})
@@ -316,8 +308,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._token_ok():
                 raise HttpError(403, "頁面已過期，請重新整理")
             if path == "/api/rubrics":
-                return self._json([{"id": r["id"], "title": r["title"], "kind": r["kind"], "draft": bool(r.get("draft"))}
-                                   for r, _ in rubric.available().values()])
+                return self._json(api.list_rubrics())
             if path == "/api/batches":
                 return self._json(api.list_batches())
             if path == "/api/batch":
@@ -414,6 +405,9 @@ def _release(server, b):
 def _save(server, b):
     """一次存改分、評語與給學生的兩句話。"""
     batch, code = _field(b, "batch"), _field(b, "code")
+    overall = b.get("overall")
+    if isinstance(overall, dict):
+        api.set_teacher_total(batch, code, overall.get("score"), overall.get("reason") or "", overall.get("blind") is True)
     for it in b.get("items") or []:
         api.set_teacher_score(batch, code, str(it.get("id")), it.get("points"), it.get("comment"))
     if b.get("praise") is not None or b.get("suggestion") is not None:

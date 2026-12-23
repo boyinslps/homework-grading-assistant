@@ -31,7 +31,7 @@ def test_excel_content_and_injection(report_batch):
     api.import_roster(report_batch, [{"class_name": CLASS, "seat": "1", "name": "+cmd|calc"}])
     wb = openpyxl.load_workbook(export.export_batch(report_batch)["excel"])
     cells = [c for ws in wb.worksheets for row in ws.iter_rows() for c in row]
-    assert wb.sheetnames == ["總表", "逐項明細"]
+    assert wb.sheetnames == ["總表", "逐項明細", "老師與機器人比較"]
     assert all(c.data_type != "f" for c in cells)
     risky = [c for c in cells if isinstance(c.value, str) and c.value.startswith(("=", "+", "-", "@"))]
     assert {c.value for c in risky} == {EVIL, "-1+1", "@SUM(A1:A9)", "+cmd|calc"}
@@ -40,8 +40,9 @@ def test_excel_content_and_injection(report_batch):
     assert ws.freeze_panes == "A2"
     header = [c.value for c in ws[1]]
     rows = {r[header.index("座號")]: dict(zip(header, r)) for r in ws.iter_rows(min_row=2, values_only=True)}
-    assert rows["40"]["姓名"] == NAME and rows["40"]["狀態"] == "已確認" and rows["40"]["總分"] == 38
-    assert rows["40"]["檢核（30）"] == 20 and rows["41"]["狀態"] == "未繳" and rows["41"]["總分"] is None
+    assert rows["40"]["姓名"] == NAME and rows["40"]["狀態"] == "已確認"
+    assert rows["40"]["分數"] == rows["40"]["原始分"] == 38 and rows["40"]["原始滿分"] == 50  # 沒有 scale
+    assert rows["40"]["檢核（30）"] == 20 and rows["41"]["狀態"] == "未繳" and rows["41"]["分數"] is None
     assert not any(isinstance(c.value, str) and code in c.value for c in cells)
 
 
@@ -53,9 +54,9 @@ def test_word_only_confirmed(report_batch):
     doc = Document(result["word"])
     body = "\n".join([p.text for p in doc.paragraphs]
                      + [c.text for t in doc.tables for r in t.rows for c in r.cells])
-    for wanted in (NAME, "40", "虛構六年級班", "38／50", "20／30", "做到什麼", "你有寫清楚", "可以改的地方", "再加一個例子"):
+    for wanted in (NAME, "40", "虛構六年級班", "分數　38", "部分做到", "做到什麼", "你有寫清楚", "可以改的地方", "再加一個例子"):
         assert wanted in body
-    for banned in (OTHER, code, "s01", "待確認", "甲"):
+    for banned in (OTHER, code, "s01", "待確認", "甲", "／50", "／30"):
         assert banned not in body
     assert doc.styles["Normal"].element.rPr.rFonts.get(qn("w:eastAsia")) == "微軟正黑體"
     assert doc.sections[0].footer.paragraphs[0].text == "made by 資訊老師黃博胤"

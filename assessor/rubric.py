@@ -27,6 +27,11 @@ def validate(r: dict) -> dict:
         _bad("id 只能用英數字、-、_")
     if not isinstance(r["items"], list) or not r["items"]:
         _bad("items 是空的")
+    if "scale" in r:
+        s = r["scale"]
+        lo, hi = (s.get("min"), s.get("max")) if isinstance(s, dict) else (None, None)
+        if not (_int(lo) and _int(hi) and lo < hi <= 100):
+            _bad("scale 要是 0 到 100 的整數，且 min 小於 max")
     seen = set()
     for it in r["items"]:
         if not _ID.fullmatch(str(it.get("id", ""))) or it["id"] in seen:
@@ -62,6 +67,20 @@ def digest(r: dict) -> str:
 
 def max_score(r: dict) -> int:
     return sum(i["points"] for i in r["items"])
+
+
+def final_max(r: dict) -> int:
+    return r["scale"]["max"] if "scale" in r else max_score(r)
+
+
+def final_score(r: dict, total: int) -> int | None:
+    """換算分：min + (max-min) × 原始分 ÷ 原始滿分，整數運算、0.5 進位。沒有 scale 就是原始分。"""
+    if "scale" not in r:
+        return total
+    lo, hi, full = r["scale"]["min"], r["scale"]["max"], max_score(r)
+    if not full:
+        return None
+    return lo + (2 * (hi - lo) * total + full) // (2 * full)
 
 
 def available() -> dict:

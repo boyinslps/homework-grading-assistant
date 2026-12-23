@@ -14,6 +14,7 @@ from openpyxl.utils import get_column_letter
 
 from . import api
 from .common import ROOT, AssessorError
+from .scoring import DONE
 
 SIGN = "made by 資訊老師黃博胤"
 AUTHOR = "資訊老師黃博胤"
@@ -66,12 +67,12 @@ def _write_excel(data, path):
     ws = wb.active
     ws.title = "總表"
     header = ["班級", "座號", "姓名", *["%s（%d）" % (i["title"], i["max"]) for i in scored],
-              "總分", "滿分", "待確認", "狀態", "做到什麼", "可以改的地方"]
+              "分數", "原始分", "原始滿分", "待確認", "狀態", "做到什麼", "可以改的地方"]
     rows, detail = [], []
     for row in data["rows"]:
         items = {i["id"]: i for i in row["items"]}
         who = [row["class_name"], row["seat"], row["name"]]
-        rows.append([*who, *[items.get(i["id"], {}).get("points") for i in scored], row["total"], row["max"],
+        rows.append([*who, *[items.get(i["id"], {}).get("points") for i in scored], row["final"], row["total"], row["max"],
                      "、".join(titles.get(p, p) for p in row["pending"]), _status(row),
                      row["praise"], row["suggestion"]])
         for item in row["items"]:
@@ -82,9 +83,14 @@ def _write_excel(data, path):
                 note = "；".join(x for x in (check.get("problem"), check.get("comment")) if x and x != result)
                 detail.append([*who, item["title"], check["desc"], check["points"], check["max"],
                                result, note])
-    _sheet(ws, header, rows, [9, 6, 12, *[16] * len(scored), 7, 7, 20, 20, 40, 40])
+    _sheet(ws, header, rows, [9, 6, 12, *[16] * len(scored), 7, 8, 9, 20, 20, 40, 40])
     _sheet(wb.create_sheet("逐項明細"), ["班級", "座號", "姓名", "項目", "檢核點", "得分", "配分", "狀態", "評語"],
            detail, [9, 6, 12, 22, 40, 7, 7, 10, 60])
+    compare = api.comparison(data["batch"]["id"])
+    _sheet(wb.create_sheet("老師與機器人比較"),
+           ["班級", "座號", "姓名", "老師分數", "機器人分數", "差距", "老師理由", "沒看機器人就評"],
+           [[x["class_name"], x["seat"], x["name"], x["teacher"], x["robot"], x["gap"], x["reason"],
+             "是" if x["blind"] else "否"] for x in compare["rows"]], [9, 6, 12, 10, 12, 6, 50, 16])
     wb.properties.creator = AUTHOR
     wb.save(path)
 
@@ -111,6 +117,11 @@ def _para(doc, text, size=12, bold=False, before=0, after=6):
     return p
 
 
+def _level(item) -> str:
+    points = item["points"] or 0
+    return "做到" if points >= item["max"] else "部分做到" if points > 0 else "還沒做到"
+
+
 def _write_word(title, rows, path):
     doc = Document()
     normal = doc.styles["Normal"]
@@ -132,11 +143,16 @@ def _write_word(title, rows, path):
         head = _para(doc, "%s 班 %s 號　%s" % (row["class_name"], row["seat"], row["name"]), 18, True)
         head.paragraph_format.page_break_before = n > 0
         _para(doc, title, 13)
-        _para(doc, "總分　%d／%d" % (row["total"] or 0, row["max"]), 16, True, before=6, after=10)
-        scored = [i for i in row["items"] if i["mode"] != "feedback"]
-        table = doc.add_table(rows=1, cols=2)
-        table.style = "Table Grid"
-        values = [("項目", "得分")] + [(i["title"], "%s／%d" % (i["points"], i["max"])) for i in scored]
+        if row["final"] is not None:  # 只放換算分，學生不會看到兩套數字
+            _para(doc, "分數　%d" % row["final"], 16, True, before=6, after=10)
+        # 老師直接給總分時可能有沒定案的項目，那些不列
+        scored = [i for i in row["items"] if i["mode"] != "feedback" and i["status"] == DONE]
+        values = [("項目", "表現")] + [(i["title"], _level(i)) for i in scored]
+        table = doc.add_table(rows=1, cols=2) if scored else None
+        if table:
+            table.style = "Table Grid"
+        else:
+            values = []
         for r, pair in enumerate(values):
             cells = table.rows[0].cells if r == 0 else table.add_row().cells
             for c, text in enumerate(pair):

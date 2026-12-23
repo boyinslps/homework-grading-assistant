@@ -107,7 +107,8 @@ def list_works(batch: str, only_pending: bool = True) -> str:
     for code in store.codes(batch):
         pkg, st = store.load_package(batch, code), store.work_state(batch, code)
         why = store.gradable(pkg)
-        need = not st["confirmed"] and (not st["judged"] or st["stale"])
+        open_ = not st["confirmed"] or (st["teacher_total"] is not None and not st["judged"])
+        need = open_ and (not st["judged"] or st["stale"])
         if only_pending and not (need and why is None):
             continue
         out.append({"code": code, "kind": pkg["kind"], "state": st["label"], "gradable": why is None,

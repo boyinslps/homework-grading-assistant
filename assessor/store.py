@@ -96,7 +96,9 @@ def submit_judgement(batch: str, code: str, judgement: dict) -> dict:
         why = gradable(package)
         if why:
             raise AssessorError(why)
-        if _state(d, package, r)["confirmed"]:
+        now_state = _state(d, package, r)
+        # 老師先給總分、機器人還沒評過的作品，仍讓機器人評（之後要比較）
+        if now_state["confirmed"] and not (now_state["teacher_total"] is not None and not now_state["judged"]):
             raise AssessorError("老師已確認這件作品，不接受重評")
         result = scoring.score(r, package, judgement)
         doc = read_json(d / "judgement.json", {"history": []})
@@ -129,13 +131,14 @@ def _state(d, package, r) -> dict:
         row = dict(machine.get(it["id"]) or {"id": it["id"], "points": 0 if it["mode"] == "feedback" else None,
                                               "status": scoring.DONE if it["mode"] == "feedback" else scoring.PENDING,
                                               "comment": "", "notes": []})
-        row.update(title=it["title"], mode=it["mode"], max=it["points"], source="agent" if it["id"] in machine else None)
+        row.update(title=it["title"], mode=it["mode"], max=it["points"], source="agent" if it["id"] in machine else None,
+                   comment_source="agent" if it["id"] in machine else None)
         if stale and it["mode"] != "feedback":
             row["status"] = scoring.PENDING
         over = teacher["scores"].get(it["id"])
         if over:
             if over.get("comment") is not None:
-                row["comment"] = over["comment"]
+                row.update(comment=over["comment"], comment_source="teacher")
             if over.get("points") is not None:
                 row.update(points=over["points"], source="teacher",
                            status=scoring.PENDING if over["points"] > it["points"] else scoring.DONE)
@@ -148,10 +151,14 @@ def _state(d, package, r) -> dict:
             return teacher[key]
         return cur["result"][key] if cur else ""
 
+    overall = teacher.get("overall")  # 老師直接給的總分，優先於一切
+    robot = cur["result"] if cur else None
     c = teacher.get("confirmed")
     confirmed = bool(c) and c["content_hash"] == chash and c["rubric_hash"] == rhash \
         and c["judgement_no"] == (cur["no"] if cur else 0)
-    if package.get("status") == "unreadable" and not teacher["scores"]:
+    if overall and not confirmed:
+        label = "需重評" if overall["content_hash"] != chash else "待老師確認"
+    elif package.get("status") == "unreadable" and not teacher["scores"] and not overall:
         label = "讀不到"
     elif confirmed:
         label = "已確認"
@@ -161,8 +168,19 @@ def _state(d, package, r) -> dict:
         label = {"pending": "處理中", "needs_review": "畫面待放行", "unreadable": "讀不到"}.get(package.get("status"), "待評")
     else:
         label = "有待確認" if pending else "待老師確認"
-    return {"items": items, "pending": pending, "total": sum(i["points"] or 0 for i in items),
-            "max": rubrics.max_score(r), "praise": pick("praise"), "suggestion": pick("suggestion"),
+    total = sum(i["points"] or 0 for i in items)
+    # 換算分：分數還不能定的情況一律不給
+    scorable = (cur or teacher["scores"]) and not pending and label != "需重評" and package.get("status") != "unreadable"
+    final = overall["score"] if overall else rubrics.final_score(r, total) if scorable else None
+    robot_final = rubrics.final_score(r, min(robot["total"], rubrics.max_score(r))) if robot else None
+    return {"items": items, "pending": pending, "total": total,
+            "teacher_total": overall["score"] if overall else None,
+            "teacher_reason": overall["reason"] if overall else "",
+            "teacher_blind": overall["blind"] if overall else None,
+            "robot_total": robot["total"] if robot else None, "robot_final": robot_final,
+            "robot_pending": len(robot["pending"]) if robot else 0,
+            "final": final, "final_max": rubrics.final_max(r),
+            "scale": r.get("scale"), "max": rubrics.max_score(r), "praise": pick("praise"), "suggestion": pick("suggestion"),
             "stale": stale, "judged": bool(cur), "confirmed": confirmed, "label": label,
             "judgement_no": cur["no"] if cur else 0}
 
@@ -192,6 +210,29 @@ def set_teacher_score(batch: str, code: str, item_id: str, points=None, comment=
         write_json(d / "teacher.json", t)
 
 
+def set_teacher_total(batch: str, code: str, score: int | None, reason: str = "", blind: bool = False):
+    """老師直接給總分（0～100）；score=None 代表清除。blind：評的時候沒看到機器人分數。改過需重新確認。"""
+    if score is not None and (isinstance(score, bool) or not isinstance(score, int) or not 0 <= score <= 100):
+        raise AssessorError("總分要是 0 到 100 的整數")
+    work_dir(batch, code)
+    with work_lock(batch, code) as d:
+        t = _teacher(d)
+        old = t.get("overall")
+        if score is None:
+            t["overall"] = None
+        else:
+            # 給過分數之後就看得到機器人結果了，之後改分不算「沒看就評」
+            if old and old["score"] == score:
+                blind = old["blind"]
+            elif any(h.get("overall") is not None for h in t["history"]):
+                blind = False
+            t["overall"] = {"score": score, "reason": str(reason or "").strip()[:200], "blind": bool(blind),
+                            "content_hash": content_hash(read_json(d / "package.json")), "at": now()}
+        t["history"].append({"at": now(), "overall": score, "reason": reason})
+        t["confirmed"] = None
+        write_json(d / "teacher.json", t)
+
+
 def set_teacher_feedback(batch: str, code: str, praise: str | None = None, suggestion: str | None = None):
     """None 代表不改該欄。改過需重新確認。"""
     work_dir(batch, code)
@@ -205,7 +246,8 @@ def set_teacher_feedback(batch: str, code: str, praise: str | None = None, sugge
         write_json(d / "teacher.json", t)
 
 
-def confirm_work(batch: str, code: str, confirmed: bool = True):
+def confirm_work(batch: str, code: str, confirmed: bool = True, expected_no: int | None = None):
+    """expected_no：老師畫面上看到的判斷次數；和現在不同就不確認（同一把鎖內比對）。"""
     r = batch_rubric(batch)
     work_dir(batch, code)
     with work_lock(batch, code) as d:
@@ -213,8 +255,11 @@ def confirm_work(batch: str, code: str, confirmed: bool = True):
         t = _teacher(d)
         if confirmed:
             state = _state(d, package, r)
-            if state["pending"]:
-                raise AssessorError("還有待確認的項目：%s（先改分或重評）" % "、".join(state["pending"]))
+            if expected_no is not None and state["judgement_no"] != expected_no:
+                raise AssessorError("內容剛剛有更新，請重新看過再確認")
+            if state["pending"] and state["teacher_total"] is None:
+                raise AssessorError("還有待確認的項目：%s（先改分或重評）"
+                                    % "、".join(i["title"] for i in state["items"] if i["id"] in state["pending"]))
             t["confirmed"] = {"at": now(), "content_hash": content_hash(package), "rubric_hash": rubrics.digest(r),
                               "judgement_no": state["judgement_no"]}
         else:
