@@ -1,0 +1,98 @@
+{
+ "id": "g5-l05-doc",
+ "title": "五上 L05 查證文件一",
+ "version": 1,
+ "kind": "report",
+ "draft": false,
+ "context": "學生用「關鍵詞＋查核」或以圖搜圖，從 6 則網傳訊息中選一則，找到查核文章，在 Google 文件寫標題與前四欄（我選的訊息、我怎麼找到查核文章的、查核結果、查核網址）。系統只讀得到文件的文字，看不到圖片；需要看圖才能確定的檢核點答 unsure，由老師看。",
+ "reference": {
+  "note": "取自學習單網頁。網頁只有網傳訊息、查核機構、結果標籤與網址，沒有查核文章的重點：正確資訊等內容寫得對不對，無參考資料，內容正確性由老師看。學生貼的網址和下表不同時，可能找到了別篇文章，結果標籤答 unsure。學生選哪一則要從文件內容判斷。",
+  "cards": [
+   {
+    "sel": "C",
+    "name": "繪畫比賽投票（LINE 訊息）",
+    "message": "LINE 訊息：親戚家小孩繪畫比賽，麻煩幫我投下 7 號小朋友，謝謝，後面附一個網址和比賽縮圖卡",
+    "organization": "MyGoPen",
+    "label": "詐騙",
+    "url": "https://www.mygopen.com/2026/08/vote-scam.html"
+   },
+   {
+    "sel": "D",
+    "name": "微波爐加熱食物有輻射（訊息）",
+    "message": "LINE 轉傳訊息：日本政府決定年底前處理所有微波爐，因為廣島大學研究發現微波爐加熱的食物含有輻射，韓國、中國也跟進",
+    "organization": "台灣事實查核中心",
+    "label": "錯誤",
+    "url": "https://tfc-taiwan.org.tw/?p=109294"
+   },
+   {
+    "sel": "E",
+    "name": "打雷時用手機、藍芽耳機（訊息）",
+    "message": "LINE 轉傳訊息：在戶外遇到打雷時，絕對不用手機接聽電話或上網，苗栗健身教練打雷時在慢跑，疑似使用藍芽耳機，不幸遭雷擊而亡",
+    "organization": "台灣事實查核中心",
+    "label": "事實釐清",
+    "url": "https://tfc-taiwan.org.tw/fact-check-reports/migration-7854"
+   },
+   {
+    "sel": "G",
+    "name": "印度街頭小吃影片（貼文）",
+    "message": "印度街頭小吃加了水溝水（網傳影片）",
+    "organization": "MyGoPen",
+    "label": "錯誤",
+    "url": "https://www.mygopen.com/2026/09/india-ai.html"
+   },
+   {
+    "sel": "H",
+    "name": "手機充電時喝水（影片）",
+    "message": "充電時講電話不能喝水（網傳影片）",
+    "organization": "MyGoPen",
+    "label": "錯誤",
+    "url": "https://www.mygopen.com/2022/01/Charging-Phone.html"
+   },
+   {
+    "sel": "K",
+    "name": "地震時躲哪裡（訊息）",
+    "message": "臉書貼文：我哥傳 Line 給我，如果遇到強地震，帶著手機、一瓶水，往大樓的電梯樓梯牆角下，抱頭蹲著，那處是住宅結構最強的金三角位置",
+    "organization": "台灣事實查核中心",
+    "label": "錯誤",
+    "url": "https://tfc-taiwan.org.tw/fact-check-reports/migration-4806"
+   }
+  ]
+ },
+ "items": [
+  {
+   "id": "doc",
+   "qid": "doc",
+   "title": "查證文件",
+   "mode": "checklist",
+   "points": 20,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "有標題，並用自己的話說明選的是哪一則訊息，有寫出人、事、時、地、物（沒寫的標「沒說」），下面貼了原始訊息的圖片或影片截圖",
+     "points": 6
+    },
+    {
+     "id": "b",
+     "desc": "依序說出圈了哪些關鍵詞（或哪張圖）、在 Google 搜了什麼、點進哪個網站，並說明為什麼認定它是查核機構",
+     "points": 6
+    },
+    {
+     "id": "c",
+     "desc": "寫出查核機構標的結果（例如錯誤、誤導）和是哪一家機構",
+     "points": 4
+    },
+    {
+     "id": "d",
+     "desc": "文件標題是查核報告的標題；「查核網址」下面貼了整條網址（https:// 開頭，是查核機構自己的網站）",
+     "points": 4
+    }
+   ]
+  },
+  {
+   "id": "advice",
+   "title": "回饋",
+   "mode": "feedback",
+   "points": 0
+  }
+ ]
+}

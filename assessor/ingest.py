@@ -266,9 +266,11 @@ def _strip_images(s: str) -> tuple[str, int]:
 
 
 def build_text(code: str, names, extra=(), answers=None, document=None) -> dict:
-    """answers=[{qid, prompt|stem|question, answer:str|list}]；document=str 或
-    {"paragraphs":[str|{text, heading}], "text":str, "images":張數}。回傳作品包（已遮蔽）。"""
+    """answers=[{qid, prompt|stem|question, answer:str|list}]，另可放 {note, image_qid?} 系統註記；document=str 或
+    {"paragraphs":[str|{text, heading}], "text":str, "images":張數}。回傳作品包（已遮蔽）。
+    answers 來源的作品包帶 qids（問過的題號）、unread_qids（有內容沒讀到的題號）、qids_unclear（分不清題目）。"""
     segments, images, problems = [], 0, []
+    qids, unread, unclear = [], set(), False
 
     def clean(v):
         return redact.mask(str(v), names, extra)
@@ -286,16 +288,26 @@ def build_text(code: str, names, extra=(), answers=None, document=None) -> dict:
         for i, a in enumerate(answers, 1):
             if not isinstance(a, dict):
                 problems.append("有一題的資料格式讀不懂")
+                unclear = True
+                continue
+            if a.get("note") and "answer" not in a:
+                problems.append(clean(a["note"]))
+                if a.get("image_qid"):
+                    unread.add(clean(a["image_qid"]))
                 continue
             qid = clean(a.get("qid") or "q%d" % i)
             prompt = clean(_strip_images(str(a.get("prompt") or a.get("stem") or a.get("question") or ""))[0])
             value = a.get("answer")
             before, img_before = len(segments), images
+            qids.append(qid)
             for v in value if isinstance(value, list) else [value]:
                 if isinstance(v, dict):
                     problems.append("題目 %s 有讀不懂的作答格式" % qid)
+                    unread.add(qid)
                 elif v is not None:
                     add(v, qid=qid, prompt=prompt)
+            if images > img_before:
+                unread.add(qid)
             if len(segments) == before and images == img_before:
                 problems.append("題目 %s 沒有作答內容" % qid)
     else:
@@ -314,6 +326,8 @@ def build_text(code: str, names, extra=(), answers=None, document=None) -> dict:
     if images:
         problems.append("有 %d 張圖片沒有讀，只記張數" % images)
     pkg = new_package(code, "text")
+    if answers is not None:
+        pkg.update(qids=qids, unread_qids=sorted(unread), qids_unclear=unclear)
     if not segments:
         problems.append("抽不到任何文字")
     pkg.update(status="ready" if segments else "unreadable", text=segments, problems=problems,

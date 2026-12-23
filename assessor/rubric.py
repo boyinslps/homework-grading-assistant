@@ -35,6 +35,8 @@ def validate(r: dict) -> dict:
         mode, pts = it.get("mode"), it.get("points")
         if mode not in MODES or not _int(pts) or not it.get("title"):
             _bad("項目 %s 的 mode、points 或 title 不對" % it["id"])
+        if "qid" in it and not (isinstance(it["qid"], str) and _ID.fullmatch(it["qid"])):
+            _bad("項目 %s 的 qid 格式不對" % it["id"])
         if mode == "auto":
             rule = it.get("rule") or {}
             if not rule.get("metric") or not any(k in rule for k in ("min", "max", "equals")):

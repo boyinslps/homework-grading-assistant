@@ -1,0 +1,98 @@
+{
+ "id": "g5-l06-doc2",
+ "title": "五上 L06 查證文件二",
+ "version": 1,
+ "kind": "report",
+ "draft": false,
+ "context": "接續同一份 Google 文件，本次只評「正確資訊」「為什麼這則訊息會被廣傳」「如果相信的話會有什麼後果」三段；前面的欄位上一次評過了。系統只讀得到文件的文字。",
+ "reference": {
+  "note": "取自學習單網頁。網頁只有網傳訊息、查核機構、結果標籤與網址，沒有查核文章的重點：正確資訊等內容寫得對不對，無參考資料，內容正確性由老師看。學生貼的網址和下表不同時，可能找到了別篇文章，結果標籤答 unsure。學生選哪一則要從文件內容判斷。",
+  "cards": [
+   {
+    "sel": "C",
+    "name": "繪畫比賽投票（LINE 訊息）",
+    "message": "LINE 訊息：親戚家小孩繪畫比賽，麻煩幫我投下 7 號小朋友，謝謝，後面附一個網址和比賽縮圖卡",
+    "organization": "MyGoPen",
+    "label": "詐騙",
+    "url": "https://www.mygopen.com/2026/08/vote-scam.html"
+   },
+   {
+    "sel": "D",
+    "name": "微波爐加熱食物有輻射（訊息）",
+    "message": "LINE 轉傳訊息：日本政府決定年底前處理所有微波爐，因為廣島大學研究發現微波爐加熱的食物含有輻射，韓國、中國也跟進",
+    "organization": "台灣事實查核中心",
+    "label": "錯誤",
+    "url": "https://tfc-taiwan.org.tw/?p=109294"
+   },
+   {
+    "sel": "E",
+    "name": "打雷時用手機、藍芽耳機（訊息）",
+    "message": "LINE 轉傳訊息：在戶外遇到打雷時，絕對不用手機接聽電話或上網，苗栗健身教練打雷時在慢跑，疑似使用藍芽耳機，不幸遭雷擊而亡",
+    "organization": "台灣事實查核中心",
+    "label": "事實釐清",
+    "url": "https://tfc-taiwan.org.tw/fact-check-reports/migration-7854"
+   },
+   {
+    "sel": "G",
+    "name": "印度街頭小吃影片（貼文）",
+    "message": "印度街頭小吃加了水溝水（網傳影片）",
+    "organization": "MyGoPen",
+    "label": "錯誤",
+    "url": "https://www.mygopen.com/2026/09/india-ai.html"
+   },
+   {
+    "sel": "H",
+    "name": "手機充電時喝水（影片）",
+    "message": "充電時講電話不能喝水（網傳影片）",
+    "organization": "MyGoPen",
+    "label": "錯誤",
+    "url": "https://www.mygopen.com/2022/01/Charging-Phone.html"
+   },
+   {
+    "sel": "K",
+    "name": "地震時躲哪裡（訊息）",
+    "message": "臉書貼文：我哥傳 Line 給我，如果遇到強地震，帶著手機、一瓶水，往大樓的電梯樓梯牆角下，抱頭蹲著，那處是住宅結構最強的金三角位置",
+    "organization": "台灣事實查核中心",
+    "label": "錯誤",
+    "url": "https://tfc-taiwan.org.tw/fact-check-reports/migration-4806"
+   }
+  ]
+ },
+ "items": [
+  {
+   "id": "doc2",
+   "qid": "doc2",
+   "title": "查證文件",
+   "mode": "checklist",
+   "points": 20,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "「正確資訊」用自己的話寫 1～3 點，沒有整段複製查核文章",
+     "points": 7
+    },
+    {
+     "id": "b",
+     "desc": "「正確資訊」有標出是哪個機構（警方、165、查核機構、專家等）說的",
+     "points": 3
+    },
+    {
+     "id": "c",
+     "desc": "「為什麼這則訊息會被廣傳」說出至少一個原因（怕、好奇、關心家人、好康、親友傳來）並說明理由",
+     "points": 5
+    },
+    {
+     "id": "d",
+     "desc": "「相信的後果」說出誰會怎樣，不只是寫「是假的」或「會被騙」",
+     "points": 5
+    }
+   ]
+  },
+  {
+   "id": "advice",
+   "title": "回饋",
+   "mode": "feedback",
+   "points": 0
+  }
+ ]
+}

@@ -81,6 +81,33 @@ def _auto(item, package):
     return (item["points"] if ok else 0), "%s = %s" % (rule["metric"], value)
 
 
+def _answer_state(item, rubric, package) -> str | None:
+    """規準項目有 qid、且該題沒有任何作答文字時：'blank'＝確定沒作答；'unread'＝有內容沒讀到。其餘 None。
+    整份文件（沒有分題）一律 None。"""
+    qid = item.get("qid")
+    asked = package.get("qids")
+    if not qid or asked is None or any(s.get("qid") == qid for s in package.get("text") or []):
+        return None
+    if qid in (package.get("unread_qids") or []):
+        return "unread"
+    if package.get("qids_unclear"):
+        return None
+    # 題號沒出現時，要有別題對得上才算沒作答；整份規準都對不上代表套錯規準，不可全給 0
+    if qid in asked or any(i.get("qid") in asked for i in rubric["items"]):
+        return "blank"
+    return None
+
+
+def _blank_row(item, row):
+    row.update(comment="", notes=["沒有作答"], points=0, status=DONE)
+    if item["mode"] == "checklist":
+        row["checks"] = [{"id": c["id"], "desc": c["desc"], "max": c["points"], "points": 0, "result": "no",
+                          "problem": None, "evidence": None, "comment": ""} for c in item["checks"]]
+    elif item["mode"] == "levels":
+        row.update(level=0, evidence=None)
+    return row
+
+
 def score(rubric: dict, package: dict, judgement: dict) -> dict:
     """回傳 {items:[{id,title,mode,max,points,status,notes,comment,checks?,level?}], total, max, pending, praise, suggestion}。"""
     if not isinstance(judgement, dict):
@@ -99,6 +126,10 @@ def score(rubric: dict, package: dict, judgement: dict) -> dict:
         j = given.get(it["id"], {})
         row = {"id": it["id"], "title": it["title"], "mode": it["mode"], "max": it["points"], "points": 0,
                "status": DONE, "notes": [], "comment": _text(j.get("comment"))}
+        answered = None if it["mode"] == "feedback" else _answer_state(it, rubric, package)
+        if answered == "blank":  # Agent 交什麼都不採用
+            items.append(_blank_row(it, row))
+            continue
         if it["mode"] == "auto":
             pts, note = _auto(it, package)
             row["notes"] = [note]
@@ -137,6 +168,9 @@ def score(rubric: dict, package: dict, judgement: dict) -> dict:
                 row.update(points=None, status=PENDING, notes=[why])
             else:
                 row["points"] = (it["points"] * level * 2 + 4) // 8  # 四捨五入，0.5 進位
+        if answered == "unread":
+            row["status"] = PENDING
+            row["notes"].append("這一題有圖片或內容沒讀到")
         items.append(row)
     fb = judgement.get("feedback") if isinstance(judgement.get("feedback"), dict) else {}
     return {"items": items, "total": sum(r["points"] or 0 for r in items), "max": max_score(rubric),

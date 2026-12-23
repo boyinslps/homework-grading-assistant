@@ -1,0 +1,183 @@
+{
+ "id": "g5-l05-fri",
+ "title": "五上 L05 查證報告（週五版）",
+ "version": 1,
+ "kind": "report",
+ "draft": false,
+ "context": "五年級學生從 6 則真實網傳訊息中選一則，找到台灣事實查核中心或 MyGoPen 已發布的查核文章，整理成查證報告，全部寫在學習單。sel 是選的訊息，url 是貼的查核網址（這兩題不在本規準計分）。",
+ "reference": {
+  "note": "取自學習單網頁。網頁只有網傳訊息、查核機構、結果標籤與網址，沒有查核文章的重點：正確資訊等內容寫得對不對，無參考資料，內容正確性由老師看。學生貼的網址和下表不同時，可能找到了別篇文章，結果標籤答 unsure。",
+  "cards": [
+   {
+    "sel": "C",
+    "name": "繪畫比賽投票（LINE 訊息）",
+    "message": "LINE 訊息：親戚家小孩繪畫比賽，麻煩幫我投下 7 號小朋友，謝謝，後面附一個網址和比賽縮圖卡",
+    "organization": "MyGoPen",
+    "label": "詐騙",
+    "url": "https://www.mygopen.com/2026/08/vote-scam.html"
+   },
+   {
+    "sel": "D",
+    "name": "微波爐加熱食物有輻射（訊息）",
+    "message": "LINE 轉傳訊息：日本政府決定年底前處理所有微波爐，因為廣島大學研究發現微波爐加熱的食物含有輻射，韓國、中國也跟進",
+    "organization": "台灣事實查核中心",
+    "label": "錯誤",
+    "url": "https://tfc-taiwan.org.tw/?p=109294"
+   },
+   {
+    "sel": "E",
+    "name": "打雷時用手機、藍芽耳機（訊息）",
+    "message": "LINE 轉傳訊息：在戶外遇到打雷時，絕對不用手機接聽電話或上網，苗栗健身教練打雷時在慢跑，疑似使用藍芽耳機，不幸遭雷擊而亡",
+    "organization": "台灣事實查核中心",
+    "label": "事實釐清",
+    "url": "https://tfc-taiwan.org.tw/fact-check-reports/migration-7854"
+   },
+   {
+    "sel": "G",
+    "name": "印度街頭小吃影片（貼文）",
+    "message": "印度街頭小吃加了水溝水（網傳影片）",
+    "organization": "MyGoPen",
+    "label": "錯誤",
+    "url": "https://www.mygopen.com/2026/09/india-ai.html"
+   },
+   {
+    "sel": "H",
+    "name": "手機充電時喝水（影片）",
+    "message": "充電時講電話不能喝水（網傳影片）",
+    "organization": "MyGoPen",
+    "label": "錯誤",
+    "url": "https://www.mygopen.com/2022/01/Charging-Phone.html"
+   },
+   {
+    "sel": "K",
+    "name": "地震時躲哪裡（訊息）",
+    "message": "臉書貼文：我哥傳 Line 給我，如果遇到強地震，帶著手機、一瓶水，往大樓的電梯樓梯牆角下，抱頭蹲著，那處是住宅結構最強的金三角位置",
+    "organization": "台灣事實查核中心",
+    "label": "錯誤",
+    "url": "https://tfc-taiwan.org.tw/fact-check-reports/migration-4806"
+   }
+  ]
+ },
+ "items": [
+  {
+   "id": "tool",
+   "qid": "tool",
+   "title": "你使用的搜索工具",
+   "mode": "checklist",
+   "points": 2,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "說出使用的工具（關鍵字搜尋、以圖搜圖、智慧鏡頭至少一種）",
+     "points": 1
+    },
+    {
+     "id": "b",
+     "desc": "選了關鍵字搜尋的，寫出在 Google 輸入的字，且最後有加「查核」（沒選關鍵字搜尋的此項直接給分：「使用的工具」裡沒有關鍵字搜尋時答 yes，證據引用那一行）",
+     "points": 1
+    }
+   ]
+  },
+  {
+   "id": "desc",
+   "qid": "desc",
+   "title": "原始內容描述",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "用自己的話說出訊息講了什麼事、說會怎樣，並說明在哪裡流傳",
+     "points": 2
+    },
+    {
+     "id": "b",
+     "desc": "只描述，沒有加入「是假的」「不要相信」這類真假判斷",
+     "points": 1
+    }
+   ]
+  },
+  {
+   "id": "res",
+   "qid": "res",
+   "title": "查核結果",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "寫出查核機構名稱",
+     "points": 1
+    },
+    {
+     "id": "b",
+     "desc": "標籤照查核文章寫（例如錯誤、誤導）",
+     "points": 1
+    },
+    {
+     "id": "c",
+     "desc": "有一句重點，說明為什麼是這個結果",
+     "points": 1
+    }
+   ]
+  },
+  {
+   "id": "fact",
+   "qid": "fact",
+   "title": "正確資訊",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "用自己的話寫 1～3 點，沒有整段複製查核文章",
+     "points": 2
+    },
+    {
+     "id": "b",
+     "desc": "有標出是哪個機構或人（警方、165、查核機構、專家等）說的",
+     "points": 1
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "qid": "why",
+   "title": "為什麼會流傳",
+   "mode": "checklist",
+   "points": 2,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "說出這則訊息讓人有什麼感覺或想法（例如怕、好奇、想幫忙）",
+     "points": 1
+    },
+    {
+     "id": "b",
+     "desc": "說明理由，最好指出訊息裡的哪句話造成的",
+     "points": 1
+    }
+   ]
+  },
+  {
+   "id": "risk",
+   "qid": "risk",
+   "title": "相信的後果",
+   "mode": "levels",
+   "points": 2,
+   "levels": {
+    "4": "說出誰會怎樣",
+    "3": "說出誰會怎樣，寫得較簡略",
+    "2": "只說出一部分（只有誰，或只有會怎樣）",
+    "1": "只隱約提到誰或會怎樣",
+    "0": "只寫「是假的」或「會被騙」"
+   }
+  },
+  {
+   "id": "advice",
+   "title": "回饋",
+   "mode": "feedback",
+   "points": 0
+  }
+ ]
+}
