@@ -32,6 +32,9 @@ def validate(r: dict) -> dict:
         lo, hi = (s.get("min"), s.get("max")) if isinstance(s, dict) else (None, None)
         if not (_int(lo) and _int(hi) and lo < hi <= 100):
             _bad("scale 要是 0 到 100 的整數，且 min 小於 max")
+    for key in ("match", "assignment_ids"):
+        if key in r and not (isinstance(r[key], list) and all(isinstance(x, str) and x.strip() for x in r[key])):
+            _bad(key + " 要是文字清單")
     seen = set()
     for it in r["items"]:
         if not _ID.fullmatch(str(it.get("id", ""))) or it["id"] in seen:
@@ -65,6 +68,13 @@ def validate(r: dict) -> dict:
 
 def digest(r: dict) -> str:
     # label 只是給老師看的短句，不算進雜湊（加上它不讓舊判斷變「需重評」）
+    # match、assignment_ids、status 只管自動配對與確認狀態，同樣不算
+    if "status" in r:  # 草稿→確認會翻動 draft；hash_draft 是確認前雜湊裡用的值
+        r = dict(r)
+        r.pop("draft", None)
+        if "hash_draft" in r:
+            r["draft"] = r["hash_draft"]
+    r = {k: v for k, v in r.items() if k not in ("status", "match", "assignment_ids", "hash_draft")}
     r = dict(r, items=[dict(i, checks=[{k: v for k, v in c.items() if k != "label"} for c in i["checks"]])
                        if "checks" in i else i for i in r["items"]])
     return hashlib.sha256(json.dumps(r, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()

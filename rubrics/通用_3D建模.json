@@ -1,0 +1,25 @@
+{
+  "id": "general-model3d",
+  "title": "3D 建模作品（通用）",
+  "version": 1,
+  "kind": "model3d",
+  "scale": {"min": 80, "max": 100},
+  "context": "國小學生的 3D 建模作品。標準從寬：做得出形狀、看得出是什麼就給。圖片是程式畫的固定角度圖，顏色不代表學生的設計。沒有指定主題時，不要因為題材扣分。看不出來就答不確定。有懸空的零件只提醒學生，不扣分。",
+  "items": [
+    {"id": "has_model", "title": "有做出立體模型", "mode": "auto", "points": 20, "rule": {"metric": "faces", "min": 4}},
+    {"id": "shape", "title": "造型", "mode": "checklist", "points": 30, "checks": [
+      {"id": "solid", "label": "是立體的", "desc": "從不同角度看得出有長、寬、高，不是只有一片薄板", "points": 15},
+      {"id": "compose", "label": "有組合或修改", "desc": "不是單一個原始的方塊或球：有組合、挖洞或改變形狀", "points": 15}
+    ]},
+    {"id": "idea", "title": "看得出是什麼、細節", "mode": "levels", "points": 40, "levels": {
+      "4": "一眼看得出是什麼，有用心做的細節",
+      "3": "看得出是什麼，主要部分完整",
+      "2": "大概看得出想做什麼",
+      "1": "只有很少的形狀，看不太出來",
+      "0": "沒有內容"
+    }},
+    {"id": "printable", "title": "沒有破洞（每個零件都封閉）", "mode": "auto", "points": 10, "rule": {"metric": "closed", "equals": true}},
+    {"id": "floating", "title": "提醒：懸空的零件（不扣分）", "mode": "auto", "points": 0, "rule": {"metric": "floating", "max": 0}},
+    {"id": "advice", "title": "給學生的話", "mode": "feedback", "points": 0}
+  ]
+}

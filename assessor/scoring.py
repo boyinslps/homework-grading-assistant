@@ -25,7 +25,11 @@ def check_one(ev, package: dict) -> str | None:
     if not isinstance(ev, dict) or not set(ev) & {"time", "frame", "page", "segment", "quote"}:
         return "證據格式不對"
     metrics = package.get("metrics") or {}
-    segments = {s["at"]: s["text"] for s in package.get("text") or []}
+    # 段落編號（id）與 at（題號、頁、角色名…）都能指；同一個 at 可能有多段
+    segments = {}
+    for s in package.get("text") or []:
+        for key in {str(k) for k in (s.get("id"), s.get("at")) if k is not None}:
+            segments[key] = segments[key] + "\n" + s["text"] if key in segments else s["text"]
     if "time" in ev:
         t, dur = _seconds(ev["time"]), metrics.get("duration")
         if t is None or dur is None or not 0 <= t <= dur + 0.5:
@@ -38,16 +42,16 @@ def check_one(ev, package: dict) -> str | None:
         n = metrics.get("page_count")
         if not isinstance(ev["page"], int) or not n or not 1 <= ev["page"] <= n:
             return "沒有這一頁"
-    if "segment" in ev and ev["segment"] not in segments:
+    if "segment" in ev and str(ev["segment"]) not in segments:
         return "沒有這個段落編號"
     if "quote" in ev:
         q = _norm(ev["quote"])
         if len(q.replace("〔姓名〕", "")) < 2:
             return "引文太短"
         if "segment" in ev:
-            pool = [segments[ev["segment"]]]
+            pool = [segments[str(ev["segment"])]]
         else:  # 只比學生寫的內容，不比題幹
-            pool = list(segments.values()) + [t["text"] for t in package.get("transcript") or []]
+            pool = [s["text"] for s in (package.get("text") or []) + (package.get("transcript") or [])]
         if not any(q in _norm(s) for s in pool):
             return "引文不在作品裡"
     return None

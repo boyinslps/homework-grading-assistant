@@ -102,7 +102,7 @@ def test_fetch_tools_over_stdio(tmp_path):
     ], extra_env={"FAKE_VIDEO": str(video)}, script="fake_server.py")
     assert tools == ["fetch_list", "fetch_report_problem", "fetch_submit_url"]
     assert [e for e, _, _ in res] == [False, False, True, False, False]
-    assert json.loads(res[0][1])["works"] == [{"code": code, "platform": "canva", "design_id": "DAFakeId123"}]
+    assert json.loads(res[0][1])["works"] == [{"code": code, "platform": "canva", "design_id": "DAFakeId123", "formats": ["mp4", "pdf"]}]
     assert json.loads(res[3][1])["downloaded"] is True
     assert json.loads(res[4][1])["works"] == []
     assert_clean(res)

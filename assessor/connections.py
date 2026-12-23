@@ -1,0 +1,278 @@
+"""連線設定與本機 Google 授權（規格第 13 節）。
+
+一般設定（資料夾、評分平台、金鑰檔「路徑」）在 config.json；Google 用戶端密鑰與權杖用 DPAPI 加密存 data\\連線.bin。
+status() 給老師頁面用（含本機路徑，不要交給 Agent），不回傳任何密鑰或權杖。
+"""
+import base64
+import hashlib
+import json
+import os
+import secrets
+import time
+import urllib.parse
+from pathlib import Path
+
+from . import sources
+from .common import ROOT, AssessorError, data_root, locked, write_bytes, write_json
+from .dpapi import crypt
+
+AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+ABOUT_URL = "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)"
+REDIRECT_URI = "http://127.0.0.1:8795/oauth/callback"
+SCOPES = tuple("https://www.googleapis.com/auth/" + s for s in (
+    "classroom.courses.readonly", "classroom.coursework.students.readonly",
+    "classroom.student-submissions.students.readonly", "classroom.rosters.readonly", "drive.readonly"))
+STATE_MINUTES = 15
+
+
+# ---------- 一般設定 ----------
+
+def config_path() -> Path:
+    return Path(os.environ.get("ASSESSOR_CONFIG") or ROOT / "config.json")
+
+
+def config() -> dict:
+    try:
+        data = json.loads(config_path().read_text("utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _set_config(key: str, value):
+    """只改一個鍵，其他設定原樣保留。"""
+    path, data = config_path(), {}
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text("utf-8-sig"))
+        except (OSError, ValueError):
+            raise AssessorError("config.json 讀不懂，請先修好再改設定") from None
+    if value:
+        data[key] = value
+    else:
+        data.pop(key, None)
+    write_json(path, data)
+
+
+def inbox() -> Path:
+    """收件匣資料夾；不存在就建立。"""
+    path = Path(os.environ.get("ASSESSOR_INBOX") or config().get("inbox_dir") or ROOT / "收件匣")
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        raise AssessorError("打不開指定資料夾，請到設定重新選一個") from None
+    return path
+
+
+def _folder(path) -> str:
+    text = str(path or "").strip().strip('"')
+    if not text:
+        return ""
+    if not Path(text).is_absolute():
+        raise AssessorError("請貼上資料夾的完整位置（例如 D:\\作業）")
+    return str(Path(text))
+
+
+def set_folder(path) -> dict:
+    """空字串＝改回預設的收件匣。"""
+    value = _folder(path)
+    if value:
+        try:
+            Path(value).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise AssessorError("這個資料夾打不開也建不出來") from None
+    _set_config("inbox_dir", value)
+    return status()
+
+
+def platform_dir() -> Path | None:
+    value = config().get("platform_dir")
+    return Path(value) if value and Path(value).is_dir() else None
+
+
+def set_platform_dir(path) -> dict:
+    value = _folder(path)
+    if value and not (Path(value) / "server.py").is_file():
+        raise AssessorError("這裡不像評分平台的資料夾（找不到 server.py）")
+    _set_config("platform_dir", value)
+    return status()
+
+
+def set_firebase_key(path) -> dict:
+    value = str(path or "").strip().strip('"')
+    if value:
+        try:
+            key = json.loads(Path(value).read_text("utf-8-sig"))
+            if not key["client_email"] or not key["private_key"]:
+                raise ValueError
+        except Exception:  # noqa: BLE001  原始錯誤含路徑或金鑰內容
+            raise AssessorError("這個檔案不是 Firebase 服務帳戶金鑰") from None
+    _set_config("firebase_key_path", value)
+    return status()
+
+
+def firebase_ready() -> bool:
+    try:
+        sources._key()
+    except AssessorError:
+        return False
+    return True
+
+
+def platform_running() -> bool:
+    try:
+        code, data = sources._http("GET", sources.PLATFORM + "/api/settings", timeout=2)
+    except OSError:
+        return False
+    return code == 200 and isinstance(data, dict)
+
+
+# ---------- 加密存放 ----------
+
+def _secret_path() -> Path:
+    return data_root() / "連線.bin"
+
+
+def _secrets() -> dict:
+    path = _secret_path()
+    if not path.is_file():
+        return {}
+    try:
+        return json.loads(crypt(path.read_bytes(), "CryptUnprotectData").decode("utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _update(change):
+    """change(dict) 就地修改後加密寫回。"""
+    with locked(data_root() / ".connections.lock"):
+        data = _secrets()
+        change(data)
+        write_bytes(_secret_path(), crypt(json.dumps(data).encode("utf-8"), "CryptProtectData"))
+
+
+# ---------- Google 授權 ----------
+
+def set_google_client(client_id, client_secret) -> dict:
+    client_id, client_secret = str(client_id or "").strip(), str(client_secret or "").strip()
+    if not client_id or not client_secret:
+        raise AssessorError("用戶端 ID 與密鑰都要填")
+
+    def change(d):
+        if d.get("client_id") != client_id:
+            d.pop("token", None)
+            d.pop("account", None)
+        d.update(client_id=client_id, client_secret=client_secret)
+
+    _update(change)
+    return status()
+
+
+def google_auth_url() -> str:
+    client_id = _secrets().get("client_id")
+    if not client_id:
+        raise AssessorError("還沒填 Google 用戶端 ID 與密鑰")
+    state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=")
+    _update(lambda d: d.update(pending={"state": state, "verifier": verifier, "at": time.time()}))
+    return AUTH_URL + "?" + urllib.parse.urlencode({
+        "client_id": client_id, "redirect_uri": REDIRECT_URI, "response_type": "code", "scope": " ".join(SCOPES),
+        "access_type": "offline", "prompt": "consent", "state": state,
+        "code_challenge": challenge.decode("ascii"), "code_challenge_method": "S256"})
+
+
+def _post(url, fields) -> tuple[int, dict]:
+    try:
+        code, data = sources._http("POST", url, {"Content-Type": "application/x-www-form-urlencoded"},
+                                   urllib.parse.urlencode(fields).encode("ascii"))
+    except OSError:
+        raise AssessorError("連不上 Google，請檢查網路") from None
+    return code, data if isinstance(data, dict) else {}
+
+
+def google_callback(params: dict) -> dict:
+    """params：回呼網址的查詢參數（值可為字串或 parse_qs 的清單）。成功回傳 status()，失敗丟 AssessorError。"""
+    def get(key):
+        v = (params or {}).get(key)
+        return str((v[0] if v else "") if isinstance(v, list) else v or "")
+
+    d = _secrets()
+    pending = d.get("pending") or {}
+    if not pending or not secrets.compare_digest(get("state").encode(), str(pending.get("state", "")).encode()) \
+            or time.time() - pending.get("at", 0) > STATE_MINUTES * 60:
+        raise AssessorError("這次授權已經失效，請回設定重新按「連接 Google」")
+    _update(lambda x: x.pop("pending", None))
+    if get("error") or not get("code"):
+        raise AssessorError("你在 Google 那邊沒有按同意，所以沒有連接")
+    code, data = _post(TOKEN_URL, {"grant_type": "authorization_code", "code": get("code"),
+                                   "client_id": d["client_id"], "client_secret": d["client_secret"],
+                                   "redirect_uri": REDIRECT_URI, "code_verifier": pending["verifier"]})
+    if code != 200 or not data.get("access_token") or not data.get("refresh_token"):
+        raise AssessorError("Google 沒有接受這次授權，請檢查用戶端 ID 與密鑰")
+    token = {"access": data["access_token"], "refresh": data["refresh_token"],
+             "expires": time.time() + int(data.get("expires_in") or 3600)}
+    account = ""
+    try:
+        _, about = sources._http("GET", ABOUT_URL, {"Authorization": "Bearer " + token["access"]})
+        account = str(about["user"]["emailAddress"])
+    except (OSError, KeyError, TypeError):
+        pass
+    _update(lambda x: x.update(token=token, account=account))
+    return status()
+
+
+def google_connected() -> bool:
+    return bool((_secrets().get("token") or {}).get("refresh"))
+
+
+def access_token() -> str:
+    """過期前自動更新。"""
+    d = _secrets()
+    token = d.get("token") or {}
+    if not token.get("refresh"):
+        raise AssessorError("還沒連接 Google。請到老師頁面的設定按「連接 Google」")
+    if token.get("access") and token.get("expires", 0) > time.time() + 90:
+        return token["access"]
+    code, data = _post(TOKEN_URL, {"grant_type": "refresh_token", "refresh_token": token["refresh"],
+                                   "client_id": d.get("client_id", ""), "client_secret": d.get("client_secret", "")})
+    if code != 200 or not data.get("access_token"):
+        raise AssessorError("Google 授權過期了，請到設定重新按「連接 Google」")
+    token.update(access=data["access_token"], expires=time.time() + int(data.get("expires_in") or 3600))
+    _update(lambda x: x.update(token=token))
+    return token["access"]
+
+
+def google_disconnect() -> dict:
+    token = (_secrets().get("token") or {}).get("refresh")
+    if token:
+        try:
+            _post(REVOKE_URL, {"token": token})
+        except AssessorError:
+            pass  # 撤銷失敗仍清掉本機權杖
+
+    def change(d):
+        for key in ("token", "account", "pending"):
+            d.pop(key, None)
+
+    _update(change)
+    return status()
+
+
+def _mask_account(email: str) -> str:
+    name, _, domain = str(email or "").partition("@")
+    return "…%s@%s" % (name[-3:], domain) if domain else ""
+
+
+def status() -> dict:
+    d = _secrets()
+    cfg, directory = config(), platform_dir()
+    key = os.environ.get(sources.KEY_ENV) or cfg.get("firebase_key_path") or ""
+    return {
+        "folder": {"path": str(inbox()), "default": not (cfg.get("inbox_dir") or os.environ.get("ASSESSOR_INBOX"))},
+        "google": {"client_set": bool(d.get("client_id")), "connected": bool((d.get("token") or {}).get("refresh")),
+                   "account": _mask_account(d.get("account")), "redirect_uri": REDIRECT_URI},
+        "platform": {"dir": str(directory) if directory else "", "running": platform_running()},
+        "firebase": {"ready": firebase_ready(), "path": str(key)},
+    }

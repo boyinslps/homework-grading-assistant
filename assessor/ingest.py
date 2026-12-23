@@ -1,6 +1,4 @@
 """作品轉作品包：影片（ffmpeg，沒有 ffprobe）與文字報告。本模組不讀對照表，姓名由呼叫者傳入。"""
-import hashlib
-import json
 import math
 import os
 import re
@@ -11,7 +9,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 from . import redact, store
-from .common import AssessorError, work_dir, write_bytes
+from .common import AssessorError, write_bytes
 
 DEFAULT_FFMPEG = r"C:\Users\Roki\tools\ffmpeg\bin\ffmpeg.exe"
 MAX_FRAMES = 24
@@ -130,27 +128,18 @@ def new_package(code: str, kind: str, source: dict | None = None) -> dict:
 
 def ingest_video(batch: str, code: str, src: Path) -> dict:
     """轉成作品包。影格先放 raw_frames/，塗抹（redact_frames）之前 MCP 一張都拿不到。"""
+    from .adapters import _build
+
     src = Path(src)
-    with store.work_lock(batch, code) as d:
-        old = store.load_package(batch, code)
-        pkg = new_package(code, "video", old.get("source"))
-        for name in ("raw_frames", "frames"):
-            shutil.rmtree(d / name, ignore_errors=True)
-        (d / "sheet.jpg").unlink(missing_ok=True)
-        (d / "source.mp4").unlink(missing_ok=True)
-        try:
-            _build_video(d, src, pkg)
-        except AssessorError as e:
-            pkg.update(status="unreadable", problems=[str(e)], frames=[], metrics={})
-            shutil.rmtree(d / "raw_frames", ignore_errors=True)
-        store.save_package(batch, code, pkg)
-    return pkg
+    if not src.is_file():
+        raise AssessorError("找不到檔案")
+    return _build.build(batch, code, [src], adapter_id="video")
 
 
-def _build_video(d: Path, src: Path, pkg: dict):
+def analyze_video(src: Path, clean: Path, shots: Path):
+    """回傳 ([(秒, 影格檔)], metrics, problems, transcript)；clean 是去掉中繼資料的 mp4。"""
     if not src.is_file() or not is_mp4(src):
         raise AssessorError("檔案不是 MP4 影片")
-    clean = d / "source.mp4"
     # 去中繼資料：只留影像與聲音軌
     _ffmpeg(["-f", "mov", "-i", str(src), "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1",
              "-map_chapters", "-1", "-c", "copy", "-fflags", "+bitexact", "-y", str(clean)])
@@ -170,26 +159,23 @@ def _build_video(d: Path, src: Path, pkg: dict):
                               for s in _transcriber(clean)]
             except Exception:  # noqa: BLE001  外掛錯誤訊息可能含路徑
                 problems.append("語音轉文字失敗，沒有逐字稿")
-    (d / "raw_frames").mkdir()
+    shots.mkdir(parents=True, exist_ok=True)
     frames = []
     for t in pick_times(info["duration"], cuts):
-        fid = "f%02d" % (len(frames) + 1)
+        dest = shots / ("f%02d.jpg" % (len(frames) + 1))
         try:
-            _grab(clean, t, d / "raw_frames" / (fid + ".jpg"))
+            _grab(clean, t, dest)
         except AssessorError:
             if t < info["duration"] - 1:
                 raise
             continue
-        frames.append({"id": fid, "time": t, "file": "frames/%s.jpg" % fid})
+        frames.append((t, dest))
     if not frames:
         raise AssessorError("抽不到任何畫面")
-    with open(clean, "rb") as f:
-        pkg["content_id"] = hashlib.file_digest(f, "sha256").hexdigest()
-    pkg.update(status="pending", problems=problems + [WAITING], frames=frames, frames_state="waiting",
-               transcript=transcript,
-               metrics={"duration": info["duration"], "width": info["width"], "height": info["height"],
-                        "has_audio": info["has_audio"], "mean_volume_db": mean, "silence_ratio": silence,
-                        "scene_count": len(cuts) + 1, "page_count": None})
+    metrics = {"duration": info["duration"], "width": info["width"], "height": info["height"],
+               "has_audio": info["has_audio"], "mean_volume_db": mean, "silence_ratio": silence,
+               "scene_count": len(cuts) + 1, "page_count": None}
+    return frames, metrics, problems, transcript
 
 
 def _sheet(d: Path, frames: list[dict]):
@@ -202,8 +188,9 @@ def _sheet(d: Path, frames: list[dict]):
             im = im.convert("RGB")
             im.thumbnail((cell_w - 4, cell_h - 4))
             sheet.paste(im, (x + (cell_w - im.width) // 2, y + label))
-        t = fr["time"]
-        draw.text((x + 6, y + 5), "%s  %d:%04.1f" % (fr["id"], t // 60, t % 60), fill=(30, 41, 59))
+        t = fr.get("time")
+        note = "%d:%04.1f" % (t // 60, t % 60) if t is not None else "p%d" % fr["page"] if fr.get("page") else ""
+        draw.text((x + 6, y + 5), "%s  %s" % (fr["id"], note), fill=(30, 41, 59))
     sheet.save(d / "sheet.jpg", quality=85)
 
 
@@ -214,14 +201,21 @@ def _finish_frames(batch, code, d, pkg, state, status, problem=None):
 
 
 def redact_frames(batch: str, code: str, names, extra=()) -> dict:
-    """本機頁面呼叫：OCR 塗掉畫面上的姓名，並遮逐字稿。OCR 不可用就擋住影格。"""
+    """本機呼叫：遮文字與逐字稿、OCR 塗掉畫面上的姓名。OCR 不可用就擋住圖片。"""
     with store.work_lock(batch, code) as d:
         pkg = store.load_package(batch, code)
-        if pkg["kind"] != "video" or not pkg.get("frames"):
+        if pkg.get("frames_state") in (None, "none"):
             return pkg
-        if pkg.get("transcript"):
-            for s in pkg["transcript"]:
-                s["text"] = redact.mask(s["text"], names, extra)
+        for s in list(pkg.get("transcript") or []) + list(pkg.get("text") or []):
+            for key in ("text", "label", "prompt"):
+                if key in s:
+                    s[key] = redact.mask(s[key], names, extra)
+        for f in pkg.get("frames") or []:
+            if "label" in f:
+                f["label"] = redact.mask(f["label"], names, extra)
+        if not pkg.get("frames"):  # 只有文字：遮完就能放行
+            _finish_frames(batch, code, d, pkg, "redacted", "ready")
+            return pkg
         shutil.rmtree(d / "frames", ignore_errors=True)
         (d / "sheet.jpg").unlink(missing_ok=True)
         (d / "frames").mkdir()
@@ -326,6 +320,7 @@ def build_text(code: str, names, extra=(), answers=None, document=None) -> dict:
     if images:
         problems.append("有 %d 張圖片沒有讀，只記張數" % images)
     pkg = new_package(code, "text")
+    pkg.update(adapter="text", view="text")
     if answers is not None:
         pkg.update(qids=qids, unread_qids=sorted(unread), qids_unclear=unclear)
     if not segments:

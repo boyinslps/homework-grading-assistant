@@ -1,0 +1,87 @@
+"""設定與 Google 授權：假的本機 Google。"""
+import json
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+from assessor import connections, sources
+from assessor.common import AssessorError
+
+from google_fake import REFRESH, SECRET, Fake
+
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    f = Fake()
+    monkeypatch.setenv("ASSESSOR_CONFIG", str(tmp_path / "config.json"))
+    monkeypatch.setenv("ASSESSOR_INBOX", str(tmp_path / "收件匣"))
+    monkeypatch.delenv(sources.KEY_ENV, raising=False)
+    monkeypatch.setattr(connections, "TOKEN_URL", f.url + "/token")
+    monkeypatch.setattr(connections, "REVOKE_URL", f.url + "/revoke")
+    monkeypatch.setattr(connections, "ABOUT_URL", f.url + "/about")
+    monkeypatch.setattr(sources, "PLATFORM", "http://127.0.0.1:9")
+    yield f
+    f.close()
+
+
+def authorize():
+    query = parse_qs(urlparse(connections.google_auth_url()).query)
+    return query, connections.google_callback({"state": query["state"], "code": ["假授權碼"]})
+
+
+def test_oauth_loopback_with_state_and_pkce(fake, tmp_path):
+    with pytest.raises(AssessorError):
+        connections.google_auth_url()
+    connections.set_google_client("fake-client", SECRET)
+    query, status = authorize()
+    assert query["redirect_uri"] == ["http://127.0.0.1:8795/oauth/callback"]
+    assert query["code_challenge_method"] == ["S256"] and query["access_type"] == ["offline"]
+    assert all("readonly" in s for s in query["scope"][0].split())
+    assert fake.posts[0][1]["code_verifier"] and status["google"]["connected"]
+    text = json.dumps(status, ensure_ascii=False)
+    assert SECRET not in text and REFRESH not in text and "fake-access" not in text and "teacher.fake" not in text
+    assert status["google"]["account"] == "…ake@school.example"
+    raw = (tmp_path / "data" / "連線.bin").read_bytes()
+    assert SECRET.encode() not in raw and REFRESH.encode() not in raw
+
+
+def test_wrong_state_is_refused(fake):
+    connections.set_google_client("fake-client", SECRET)
+    connections.google_auth_url()
+    with pytest.raises(AssessorError):
+        connections.google_callback({"state": "別人的", "code": "x"})
+    assert not connections.google_connected() and not fake.posts
+
+
+def test_token_refresh_and_disconnect(fake):
+    connections.set_google_client("fake-client", SECRET)
+    authorize()
+    first = connections.access_token()
+    assert connections.access_token() == first
+    connections._update(lambda d: d["token"].update(expires=0))
+    assert connections.access_token() != first
+    assert fake.posts[-1][1]["grant_type"] == "refresh_token"
+    assert not connections.google_disconnect()["google"]["connected"]
+    assert fake.posts[-1][0] == "/revoke"
+    with pytest.raises(AssessorError):
+        connections.access_token()
+
+
+def test_settings_keep_existing_keys(fake, tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"firebase_key_path": "X:/k.json", "其他": 1}), "utf-8")
+    connections.set_folder(str(tmp_path / "別的資料夾"))
+    saved = json.loads(config.read_text("utf-8"))
+    assert saved["firebase_key_path"] == "X:/k.json" and saved["其他"] == 1 and saved["inbox_dir"]
+    platform = tmp_path / "平台"
+    platform.mkdir()
+    with pytest.raises(AssessorError):
+        connections.set_platform_dir(str(platform))
+    (platform / "server.py").write_text("", "utf-8")
+    assert connections.set_platform_dir(str(platform))["platform"]["dir"] == str(platform)
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}", "utf-8")
+    with pytest.raises(AssessorError):
+        connections.set_firebase_key(str(bad))
+    with pytest.raises(AssessorError):
+        connections.set_folder("相對路徑")

@@ -12,7 +12,7 @@ from .identity import MAP_NAME, new_work_code
 from .identity_read import read_map
 from .identity_write import write_map
 
-SOURCES = ("firebase", "classroom", "file")
+SOURCES = ("firebase", "classroom", "file", "folder", "platform")
 _DESIGN = re.compile(r"canva\.com/design/([A-Za-z0-9_-]{8,20})", re.I)
 
 
@@ -68,8 +68,9 @@ def _remask(batch: str, mapping: dict):
             pkg = store.load_package(batch, code)
             for seg in pkg.get("text") or []:
                 seg["text"] = redact.mask(seg["text"], names, extra)
-                if "prompt" in seg:
-                    seg["prompt"] = redact.mask(seg["prompt"], names, extra)
+                for key in ("prompt", "label"):
+                    if key in seg:
+                        seg[key] = redact.mask(seg[key], names, extra)
             if pkg.get("frames_state") in ("redacted", "unchecked"):
                 redo_frames = True
                 pkg.update(status="pending", frames_state="waiting")
@@ -122,6 +123,25 @@ def import_roster(batch: str, rows: list[dict]) -> int:
             _register(mapping, *row)
         _save_mapping(batch, mapping, old)
         return len(mapping["people"])
+
+
+def register_people(batch: str, people: list[dict], roster: list[dict] = ()) -> tuple[list, list, list]:
+    """finder 匯入用。roster 與 people 是 [{class_name, seat, name, ...}]，name 可空白（只有座號的檔案）。
+    people 可另帶 source、source_id、submitted_at、link、filename（只進加密對照表）。
+    回傳 (people 各自的代號, 全部姓名, 其他要遮的字串)。"""
+    with store.batch_lock(batch):
+        mapping = _mapping(batch)
+        old = set(_names(mapping))
+        for r in roster:
+            _register(mapping, r.get("class_name"), r.get("seat"), r.get("name"))
+        codes = []
+        for p in people:
+            code = _register(mapping, p.get("class_name"), p.get("seat"), p.get("name"))
+            mapping["people"][code].update({k: p[k] for k in ("source", "source_id", "submitted_at", "link",
+                                                             "filename") if p.get(k) is not None})
+            codes.append(code)
+        _save_mapping(batch, mapping, old)
+        return codes, _names(mapping), _extras(mapping)
 
 
 def _person_with_name(mapping, class_name, seat, name) -> str:

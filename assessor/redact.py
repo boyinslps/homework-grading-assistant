@@ -16,6 +16,7 @@ _PATTERNS = [
     (re.compile(rf"[一二三四五六1-6１-６]\s*年\s*{_NUM}\s*班(\s*{_NUM}\s*號)?"), "〔班級〕"),
     (re.compile(rf"{_NUM}\s*班\s*{_NUM}\s*號"), "〔班級〕"),
     (re.compile(rf"座號\s*[:：]?\s*{_NUM}(\s*號)?"), "〔座號〕"),
+    (re.compile(r"(?<=姓名[:：])[ \t　]*[㐀-鿿]{2,4}"), "〔姓名〕"),
 ]
 
 

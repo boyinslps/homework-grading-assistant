@@ -1,0 +1,24 @@
+{
+  "id": "general-scratch",
+  "title": "Scratch 作品（通用）",
+  "version": 1,
+  "kind": "scratch",
+  "scale": {"min": 80, "max": 100},
+  "context": "國小學生的 Scratch 作品。標準從寬：有做出來、意思對就給。只看積木與造型圖，沒有實際執行程式。標成「不會執行」的積木不算做到功能。看不出來就答不確定，不要猜。",
+  "items": [
+    {"id": "has_code", "title": "有寫出會執行的程式", "mode": "auto", "points": 20, "rule": {"metric": "scripts", "min": 1}},
+    {"id": "works", "title": "程式內容", "mode": "checklist", "points": 40, "checks": [
+      {"id": "start", "label": "按了會開始", "desc": "有用綠旗、按鍵或點角色這類事件讓作品開始", "points": 15},
+      {"id": "react", "label": "角色有反應", "desc": "角色或舞台會做出看得到的事（移動、說話、換造型、換背景、出聲音等其中一種）", "points": 15},
+      {"id": "control", "label": "用到重複、條件、變數或廣播", "desc": "會執行的程式裡至少用到重複、條件、變數、廣播、分身其中一種", "points": 10}
+    ]},
+    {"id": "idea", "title": "作品完整度與想法", "mode": "levels", "points": 40, "levels": {
+      "4": "主題清楚，有開頭到結果，角色和程式互相配合",
+      "3": "看得出在做什麼，主要功能有做出來",
+      "2": "做了一部分，還看得出想做什麼",
+      "1": "只有零星幾個積木",
+      "0": "沒有內容"
+    }},
+    {"id": "advice", "title": "給學生的話", "mode": "feedback", "points": 0}
+  ]
+}

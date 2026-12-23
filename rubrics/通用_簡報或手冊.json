@@ -1,0 +1,80 @@
+{
+ "id": "general-slides",
+ "title": "通用：簡報或手冊",
+ "version": 1,
+ "kind": "pages",
+ "status": "approved",
+ "draft": false,
+ "context": "國小學生做的簡報或手冊。沒有整頁畫面圖時，版面項目答 unsure。給分從寬：學生有寫、意思對就給分，錯字、句子不完整、排版不漂亮不扣分。看不清楚或沒讀到的答 unsure，交給老師。",
+ "items": [
+  {
+   "id": "pages",
+   "title": "至少 3 頁",
+   "mode": "auto",
+   "points": 2,
+   "rule": {
+    "metric": "page_count",
+    "min": 3
+   }
+  },
+  {
+   "id": "topic",
+   "title": "扣住主題",
+   "mode": "checklist",
+   "points": 6,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "封面或標題看得出主題，內容和主題有關",
+     "points": 6
+    }
+   ]
+  },
+  {
+   "id": "content",
+   "title": "內容",
+   "mode": "checklist",
+   "points": 8,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "有好幾頁實際內容，不是空白範本",
+     "points": 4
+    },
+    {
+     "id": "b",
+     "desc": "文字說出具體的資料或想法",
+     "points": 4
+    }
+   ]
+  },
+  {
+   "id": "layout",
+   "title": "版面",
+   "mode": "checklist",
+   "points": 6,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "文字看得清楚，沒有嚴重重疊或超出頁面",
+     "points": 3
+    },
+    {
+     "id": "b",
+     "desc": "圖片和內容有關，大小位置不影響閱讀",
+     "points": 3
+    }
+   ]
+  },
+  {
+   "id": "advice",
+   "title": "回饋",
+   "mode": "feedback",
+   "points": 0
+  }
+ ],
+ "scale": {
+  "min": 80,
+  "max": 100
+ }
+}

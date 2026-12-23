@@ -16,11 +16,13 @@ from .identity import new_batch_id
 READABLE = ("ready", "needs_review")
 
 
-def create_batch(title: str, rubric_id: str) -> str:
-    r = rubrics.load(rubric_id)
+def create_batch(title: str, rubric_id: str | None = None, kind: str | None = None) -> str:
+    """rubric_id 可先不給（之後用 rubric_store.assign 指定）；kind 不給就用規準的。"""
+    r = rubrics.load(rubric_id) if rubric_id else None
     bid = new_batch_id()
     write_json(data_root() / bid / "batch.json",
-               {"id": bid, "title": str(title), "rubric": r["id"], "kind": r["kind"], "created": now()})
+               {"id": bid, "title": str(title), "rubric": r["id"] if r else None,
+                "kind": kind or (r["kind"] if r else "any"), "created": now()})
     return bid
 
 
@@ -37,7 +39,12 @@ def batches() -> list[dict]:
 
 
 def batch_rubric(batch: str) -> dict:
-    return rubrics.load(get_batch(batch)["rubric"])
+    """還沒指定標準的批次回傳空規準（items 是空的），清單與匯出照常能用。"""
+    info = get_batch(batch)
+    if not info.get("rubric"):
+        return {"id": None, "title": "尚未指定評分標準", "version": 0, "kind": info["kind"], "items": [],
+                "scale": {"min": 80, "max": 100}}
+    return rubrics.load(info["rubric"])
 
 
 def codes(batch: str) -> list[str]:
@@ -90,6 +97,8 @@ def gradable(package: dict) -> str | None:
 
 def submit_judgement(batch: str, code: str, judgement: dict) -> dict:
     r = batch_rubric(batch)
+    if not r["items"]:
+        raise AssessorError("這份作業還沒有評分標準")
     work_dir(batch, code)
     with work_lock(batch, code) as d:
         package = read_json(d / "package.json")
@@ -260,6 +269,8 @@ def confirm_work(batch: str, code: str, confirmed: bool = True, expected_no: int
             state = _state(d, package, r)
             if expected_no is not None and state["judgement_no"] != expected_no:
                 raise AssessorError("內容剛剛有更新，請重新看過再確認")
+            if not r["items"] and state["teacher_total"] is None:
+                raise AssessorError("這份作業還沒有評分標準，請先給分或指定標準")
             if state["pending"] and state["teacher_total"] is None:
                 raise AssessorError("還有待確認的項目：%s（先改分或重評）"
                                     % "、".join(i["title"] for i in state["items"] if i["id"] in state["pending"]))

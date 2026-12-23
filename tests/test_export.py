@@ -1,3 +1,5 @@
+import json
+
 import openpyxl
 import pytest
 from docx import Document
@@ -71,3 +73,36 @@ def test_one_page_each_and_none_confirmed(report_batch):
         api.confirm_work(report_batch, row["code"], False)
     result = export.export_batch(report_batch)
     assert result["word"] is None and result["excel"].is_file()
+
+
+def test_grade_class():
+    for text, want in (("502", (5, 2)), ("5-2", (5, 2)), ("6-20", (6, 20)), ("五年二班", (5, 2)), ("4年3班", (4, 3))):
+        assert export.grade_class(text) == want
+    for text in ("", "甲班", "20", "799", "五年級"):
+        assert export.grade_class(text) is None
+
+
+def test_to_platform_only_confirmed_without_names(report_batch, tmp_path, monkeypatch):
+    with pytest.raises(export.AssessorError):
+        export.to_platform(report_batch)  # 沒接平台
+    base = tmp_path / "平台"
+    base.mkdir()
+    monkeypatch.setenv("ASSESSOR_PLATFORM_DIR", str(base))
+    with pytest.raises(export.AssessorError):
+        export.to_platform(report_batch)  # 沒有確認過的
+    judged(report_batch)
+    judged(report_batch, "41", OTHER, confirm=False)
+    result = export.to_platform(report_batch)
+    assert result == {"count": 1, "skipped": [], "file": report_batch + ".json"}
+    text = (base / "grade-inbox" / result["file"]).read_text("utf-8")
+    assert NAME not in text and OTHER not in text and "測明" not in text
+    body = json.loads(text)
+    assert body["format"] == "grade-inbox/1" and len(body["entries"]) == 1
+    entry = body["entries"][0]
+    assert (entry["grade"], entry["className"], entry["seat"]) == (6, 20, 40)
+    assert entry["aiMax"] == 100 and isinstance(entry["aiScore"], int) and entry["aiFlags"] == []
+    assert set(entry["aiScores"]) == set(entry["aiDetails"]) == {"len", "chk", "lv"}
+    assert entry["aiDetails"]["chk"]["checks"][0] == {"desc": "甲", "pts": 20, "ok": True, "ev": ""}
+    assert "你有寫清楚" in entry["aiFeedback"]
+    export.to_platform(report_batch)  # 重送覆蓋同一個檔
+    assert [f.name for f in (base / "grade-inbox").iterdir()] == [result["file"]]

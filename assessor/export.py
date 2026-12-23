@@ -1,4 +1,6 @@
 """匯出 Excel 與 Word（規格第 9 節）。含姓名，只給老師本機用。"""
+import importlib
+import json
 import os
 import re
 import time
@@ -167,6 +169,114 @@ def _write_word(title, rows, path):
     doc.core_properties.author = AUTHOR
     doc.core_properties.last_modified_by = AUTHOR
     doc.save(path)
+
+
+# ---------- 評分平台（格式見 docs/評分平台匯入格式.md） ----------
+
+_CN = {c: n for n, c in enumerate("一二三四五六七八九", 1)}
+_CN["十"] = 10
+
+
+def grade_class(text) -> tuple[int, int] | None:
+    """「502」「5-2」「五年二班」→ (5, 2)；拆不出年級班級回傳 None。"""
+    text = str(text or "").strip()
+    text = re.sub(r"[一二三四五六七八九十]", lambda m: str(_CN[m.group()]), text)
+    m = re.fullmatch(r"([1-6])(0[1-9]|1\d|20)班?", text) or re.fullmatch(r"([1-6])\D+?(\d{1,2})班?", text)
+    if not m or not 1 <= int(m.group(2)) <= 20:
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
+def platform_dir() -> Path | None:
+    env = os.environ.get("ASSESSOR_PLATFORM_DIR")
+    if env:
+        return Path(env)
+    try:
+        connections = importlib.import_module("assessor.connections")
+        if hasattr(connections, "platform_dir"):
+            found = connections.platform_dir()
+        else:
+            found = connections.status().get("platform")
+            found = found.get("path") if isinstance(found, dict) else None
+    except Exception:  # noqa: BLE001  沒接平台
+        return None
+    return Path(found) if found else None
+
+
+def _classroom_ids(batch) -> dict | None:
+    """這份作業是從 Classroom 讀的話，回傳 {courseId, courseWorkId}，查不到就 None。"""
+    source = batch.get("source") or {}
+    if source.get("type") != "classroom":
+        return None
+    try:
+        ref = importlib.import_module("assessor.finder")._lookup(source["key"])["ref"]
+        return {"courseId": ref["course"], "courseWorkId": ref["work"]}
+    except Exception:  # noqa: BLE001  查不到時平台讓老師自己選
+        return None
+
+
+def _entry(row, person, qids):
+    where = grade_class(row["class_name"])
+    if not where:
+        return "班級看不出年級和班"
+    if not str(row["seat"]).isdigit():
+        return "沒有座號"
+    if row["final"] is None:
+        return "沒有分數"
+    source_id = str(person.get("source_id") or "")
+    sheet = source_id.split("__")[0] if person.get("source") == "firebase" and "__" in source_id else None
+    scores, details = {}, {}
+    for item in row["items"]:
+        if item["mode"] == "feedback" or item.get("points") is None:
+            continue
+        key = qids.get(item["id"]) or item["id"]
+        scores[key] = item["points"]
+        details[key] = {"mode": "checklist", "title": item["title"], "points": item["max"],
+                        "note": item.get("comment") or "", "confirmed": True,
+                        "checks": [{"desc": c.get("label") or c["desc"], "pts": c["max"],
+                                    "ok": c.get("result") == "yes", "ev": ""} for c in item.get("checks") or []]}
+    feedback = "\n".join("%s：%s" % (head, str(row[key]).strip()) for head, key in
+                         (("做到什麼", "praise"), ("可以改的地方", "suggestion")) if str(row[key] or "").strip())
+    return {"grade": where[0], "className": where[1], "seat": int(row["seat"]), "worksheetId": sheet,
+            "classroom": None, "aiScore": row["final"], "aiMax": 100, "aiScores": scores, "aiDetails": details,
+            "aiFlags": [], "aiFeedback": _clean(feedback)}
+
+
+def to_platform(batch: str) -> dict:
+    """把老師已確認的成績寫進評分平台的 grade-inbox。回傳 {count, skipped:[{who, reason}], file}。"""
+    base = platform_dir()
+    if not base or not base.is_dir():
+        raise AssessorError("還沒連接評分平台，請先到「設定」連接")
+    data = api.export_data(batch)
+    people = {w["code"]: w for w in api.list_works_with_identity(batch)}
+    try:
+        items = api.store.batch_rubric(batch).get("items") or []
+    except AssessorError:
+        items = []
+    qids = {i["id"]: i.get("qid") for i in items}
+    classroom = _classroom_ids(data["batch"])
+    entries, skipped = [], []
+    for row in data["rows"]:
+        if not row["confirmed"]:
+            continue
+        entry = _entry(row, people.get(row["code"], {}), qids)
+        if isinstance(entry, str):
+            skipped.append({"who": "%s 班 %s 號" % (row["class_name"], row["seat"]), "reason": entry})
+            continue
+        entry["classroom"] = classroom
+        entries.append(entry)
+    if not entries:
+        raise AssessorError("沒有可以送出的成績：要先確認作品" if not skipped else
+                            "沒有可以送出的成績：%s" % skipped[0]["reason"])
+    inbox = base / "grade-inbox"
+    inbox.mkdir(exist_ok=True)
+    name = "%s.json" % data["batch"]["id"]
+    body = {"format": "grade-inbox/1", "source": "作品評量機器人", "batch": data["batch"]["id"],
+            "title": data["batch"]["title"], "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "entries": entries}
+    tmp = inbox / (name + ".tmp")
+    tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1), "utf-8")
+    tmp.replace(inbox / name)
+    return {"count": len(entries), "skipped": skipped, "file": name}
 
 
 # ---------- 入口 ----------

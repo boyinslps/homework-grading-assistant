@@ -1,0 +1,167 @@
+"""用真的 MCP 用戶端走一句話流程：收件匣資料夾 → 找作業 → 讀進 → 擬標準 → 評分 → 狀態 → 頁面。"""
+import asyncio
+import json
+import os
+import shutil
+import socket
+import sys
+
+from mcp import Client, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+from assessor import api, store
+from assessor.common import ROOT, data_root
+
+NAMES = ["王測明", "林虛擬花", "陳示範安", "張假想樂", "李模擬星", "吳樣本晴", "黃虛構宇", "周測試恩", "許假名涵", "鄭範例翔"]
+TOOLS = ["approve_rubric", "draft_rubric", "fetch_list", "fetch_report_problem", "fetch_submit_url", "find_homework",
+         "get_frames", "grading_status", "next_works", "open_teacher_page", "prepare_grading", "send_to_platform",
+         "submit_judgement", "submit_judgements"]
+
+
+def inbox(tmp_path, title, count=10):
+    folder = tmp_path / "inbox" / title / "620"
+    folder.mkdir(parents=True)
+    for seat, name in enumerate(NAMES[:count], 30):
+        (folder / ("%d%s.txt" % (seat, name))).write_text(
+            "我是%s，我最喜歡書裡的小狗。\n牠很勇敢，所以我也想勇敢。" % name, "utf-8")
+    return dict(os.environ, PYTHONPATH=str(ROOT), ASSESSOR_INBOX=str(tmp_path / "inbox"),
+                ASSESSOR_CONFIG=str(tmp_path / "config.json"), ASSESSOR_NO_BROWSER="1")
+
+
+def drive(env, script):
+    """script(call) 走流程；回傳 [(工具, 回傳文字)]。"""
+    log = []
+
+    async def run():
+        params = StdioServerParameters(command=sys.executable, args=["-X", "utf8", "-m", "assessor.mcp_server"],
+                                       env=env, cwd=str(ROOT))
+        async with Client(stdio_client(params)) as client:
+            assert sorted(t.name for t in (await client.list_tools()).tools) == TOOLS
+
+            async def call(name, **args):
+                r = await client.call_tool(name, args)
+                text = "\n".join(c.text for c in r.content if c.type == "text")
+                log.append((name, text))
+                assert not r.is_error, (name, text)
+                images = [c for c in r.content if c.type == "image"]
+                assert len(images) <= 6
+                return json.loads(r.content[0].text)
+
+            await script(call)
+
+    asyncio.run(asyncio.wait_for(run(), 55))
+    return log
+
+
+def assert_clean(log):
+    blob = "\n".join(t for _, t in log)
+    for needle in (*NAMES, ".txt", str(data_root()), "inbox", "\\\\"):
+        assert needle not in blob, needle
+
+
+def judge(entry, rubric_items):
+    segment = entry["作品內容"]["text"][-1]["segment"]
+    items = [{"id": i["id"], "checks": [{"id": c["id"], "result": "yes", "evidence": [{"segment": segment}]}
+                                        for c in i["checks"]]} for i in rubric_items if i["mode"] == "checklist"]
+    return {"code": entry["code"], "items": items, "feedback": {"praise": "你寫出喜歡的角色。", "suggestion": "多舉一個例子。"}}
+
+
+def test_one_sentence_flow(tmp_path):
+    env = inbox(tmp_path, "閱讀心得")
+    with socket.socket() as page:  # 假裝老師頁面已經開著，測試不另起程序
+        page.bind(("127.0.0.1", 0))
+        page.listen()
+        env["ASSESSOR_WEB_PORT"] = str(page.getsockname()[1])
+        seen = {}
+
+        async def script(call):
+            found = await call("find_homework", query="620 閱讀心得")
+            key = found["assignments"][0]["key"]
+            made = await call("prepare_grading", key=key, class_name=found["assignments"][0]["classes"][0])
+            assert (made["works"], made["rubric"]) == (10, None) and "draft_rubric" in made["下一步"]
+            batch = seen["batch"] = made["batch"]
+            drafted = await call("draft_rubric", title="閱讀心得", batch=batch,
+                                 items=[{"name": "內容", "points": 10, "look": ["寫出喜歡的地方", "有說理由"]},
+                                        {"name": "字數夠", "points": 5, "auto": {"metric": "chars", "min": 10}}])
+            await call("approve_rubric", rubric_id=drafted["rubric_id"])
+            rules = None
+            for _ in range(2):
+                got = await call("next_works", batch=batch)
+                rules = got.get("規準", {}).get("items") or rules
+                assert len(got["works"]) == 5 and ("規準" in got) == (got["還沒評"] == 10)
+                sent = await call("submit_judgements", batch=batch, judgements=[judge(w, rules) for w in got["works"]])
+                assert sent["saved"] == 5 and not sent["problems"]
+            status = await call("grading_status", batch=batch)
+            assert (status["評好"], status["還沒評"], status["沒交"]) == (10, 0, 0)
+            assert status["給老師的話"] == "評好 10 份。"
+            await call("open_teacher_page", batch=batch)
+
+        log = drive(env, script)
+    assert len(log) == 10
+    assert_clean(log)
+    assert all(r["final"] == 100 for r in api.list_works_with_identity(seen["batch"]))
+
+
+def test_report_title_picks_rubric_and_rerun_updates(tmp_path, monkeypatch):
+    rubrics = tmp_path / "shipped"
+    shutil.copytree(ROOT / "rubrics", rubrics)
+    monkeypatch.setenv("ASSESSOR_RUBRICS", str(rubrics))
+    env = inbox(tmp_path, "查證報告", 2)
+    seen = []
+
+    async def script(call):
+        found = await call("find_homework", query="查證報告")
+        for _ in range(2):
+            made = await call("prepare_grading", key=found["assignments"][0]["key"])
+            seen.append((made["batch"], made["rubric"]["id"], made["works"]))
+        got = await call("next_works", batch=made["batch"])
+        assert got["規準"]["title"] == "五上 L05 查證報告（週五版）" and len(got["works"]) == 2
+
+    assert_clean(drive(env, script))
+    assert seen[0] == seen[1] == (seen[0][0], "g5-l05-fri", 2)
+    assert len(store.batches()) == 1
+
+
+def test_images_and_pages_go_through_next_works(tmp_path, monkeypatch):
+    """圖片與多頁作品：next_works 給圖片（最多 6 張）、看法、中文數據；超過就分批。"""
+    from PIL import Image, ImageDraw
+    from docx import Document
+
+    from assessor import mcp_server, redact
+
+    monkeypatch.setattr(redact, "redact_images", lambda pairs, names, timeout=600: [
+        shutil.copyfile(a, b) for a, b in pairs] and 0)  # 假裝 OCR 有跑
+    folder = tmp_path / "inbox" / "海報"
+    folder.mkdir(parents=True)
+    for seat in range(1, 8):
+        im = Image.new("RGB", (400, 300), "white")
+        ImageDraw.Draw(im).rectangle((seat * 10, 10, 200, 200), fill="blue")
+        im.save(folder / ("620%02d.png" % seat))
+    doc = Document()
+    doc.add_paragraph("保護海洋，從少用吸管開始。")
+    doc.add_picture(str(folder / "62001.png"))
+    doc.save(str(folder / "62008.docx"))
+    monkeypatch.setenv("ASSESSOR_INBOX", str(tmp_path / "inbox"))
+    monkeypatch.setenv("ASSESSOR_CONFIG", str(tmp_path / "config.json"))
+    monkeypatch.delenv("ASSESSOR_RUBRICS")
+    monkeypatch.setenv("ASSESSOR_RUBRICS", str(shutil.copytree(ROOT / "rubrics", tmp_path / "shipped")))
+
+    from assessor import finder
+    key = finder.assignments("海報")[0]["key"]
+    made = finder.prepare(key, None, "general-image")
+    batch = made["batch"]
+    first = mcp_server.next_works(batch, limit=10)
+    head = json.loads(first[0])
+    pictures = [x for x in first if not isinstance(x, str)]
+    assert 1 <= len(pictures) <= 6 and head["還沒評"] == 8 and head["這次給"] < 8
+    assert head["看法"] and all(w["圖片清單"] for w in head["works"])
+    assert_clean([("next_works", first[0])])
+    code, fid = head["works"][0]["code"], head["works"][0]["圖片清單"][0]["id"]
+    assert len(mcp_server.get_frames(batch, code, [fid])) == 3
+    rules = head["規準"]["items"]
+    sent = json.loads(mcp_server.submit_judgements(batch, [
+        {"code": code, "items": [{"id": i["id"], "checks": [
+            {"id": c["id"], "result": "yes", "evidence": [{"frame": fid}]} for c in i["checks"]]}
+            for i in rules if i["mode"] == "checklist"]},
+        {"code": "W-AAAAAA", "items": []}]))
+    assert sent["saved"] == 1 and sent["problems"][0]["code"] == "W-AAAAAA" and sent["還沒評"] == 7

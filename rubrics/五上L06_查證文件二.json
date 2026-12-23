@@ -3,6 +3,8 @@
  "title": "五上 L06 查證文件二",
  "version": 1,
  "kind": "report",
+ "match": ["查證文件二"],
+ "assignment_ids": ["g5-L06"],
  "draft": false,
  "context": "接續同一份 Google 文件，本次只評「正確資訊」「為什麼這則訊息會被廣傳」「如果相信的話會有什麼後果」三段；前面的欄位上一次評過了。系統只讀得到文件的文字。",
  "reference": {

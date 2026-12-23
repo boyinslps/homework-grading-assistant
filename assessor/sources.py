@@ -12,6 +12,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from .common import ROOT, AssessorError
 
@@ -37,7 +38,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _open(request, timeout):
     handlers = [_NoRedirect]
-    if request.full_url.startswith(PLATFORM):
+    if request.full_url.startswith((PLATFORM, "http://127.0.0.1")):
         handlers.append(urllib.request.ProxyHandler({}))
     return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
 
@@ -68,11 +69,15 @@ def _http(method, url, headers=None, body=None, timeout=60):
 
 # ---------- Firebase ----------
 
+def _config_path() -> Path:
+    return Path(os.environ["ASSESSOR_CONFIG"]) if os.environ.get("ASSESSOR_CONFIG") else CONFIG_PATH
+
+
 def _key() -> dict:
     path = os.environ.get(KEY_ENV)
     if not path:
         try:
-            path = json.loads(CONFIG_PATH.read_text("utf-8-sig")).get("firebase_key_path")
+            path = json.loads(_config_path().read_text("utf-8-sig")).get("firebase_key_path")
         except (OSError, ValueError, AttributeError):
             path = None
     if not path:
@@ -294,6 +299,40 @@ def classroom_courses() -> list[dict]:
 def classroom_coursework(course_id: str) -> list[dict]:
     data = _platform("/api/classroom/coursework?" + urllib.parse.urlencode({"courseId": course_id}))
     return [{"id": w["id"], "title": w.get("title", "")} for w in data.get("courseWork") or []]
+
+
+def platform_submissions(course_id: str, coursework_id: str) -> list[dict]:
+    """[{name, state, texts:[str], notes}]，經由評分平台讀 Google 文件。不需要 Firebase 金鑰。"""
+    names = {s["userId"]: s.get("name", "") for s in _platform(
+        "/api/classroom/students?" + urllib.parse.urlencode({"courseId": course_id})).get("students") or []}
+    out = []
+    for sub in _platform("/api/classroom/doc-texts",
+                         {"courseId": course_id, "courseWorkId": coursework_id}, 600).get("submissions") or []:
+        docs = sub.get("docs") or []
+        texts = [str(d["text"]) for d in docs if "text" in d]
+        notes = []
+        if docs and len(texts) < len(docs):
+            notes.append("有附件讀不到")
+        if any(d.get("truncated") for d in docs):
+            notes.append("文件太長，只讀到前面一段")
+        out.append({"name": names.get(sub.get("userId")) or "", "state": sub.get("state"), "texts": texts,
+                    "notes": notes})
+    return out
+
+
+def platform_get(path: str) -> dict | None:
+    """讀評分平台的靜態 JSON；沒開就回 None。"""
+    try:
+        status, data = _http("GET", PLATFORM + path, timeout=3)
+    except OSError:
+        return None
+    return data if status == 200 and isinstance(data, dict) else None
+
+
+def firebase_worksheets() -> list[dict]:
+    """[{id, title}]：worksheets 集合裡登記的學習單。"""
+    return [{"id": d["name"].rsplit("/", 1)[-1], "title": str(_fields(d).get("title") or "")}
+            for d in _list(_token(), "worksheets", showMissing="true")]
 
 
 def _name_key(name) -> str:

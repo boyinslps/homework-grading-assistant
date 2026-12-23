@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import importlib
 import json
+import os
 import re
 import secrets
 import shutil
@@ -17,8 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import api, export
-from .common import FRAME_RE, AssessorError
+from . import api, export, store
+from .common import FRAME_RE, ROOT, AssessorError, data_root, rubrics_dir
 
 HOST, PORT = "127.0.0.1", 8795
 WEB_DIR = Path(__file__).with_name("web")
@@ -47,6 +48,21 @@ def _sources(name: str):
         return getattr(importlib.import_module("assessor.sources"), name)
     except (ImportError, AttributeError):
         raise AssessorError(NO_SOURCES) from None
+
+
+def _optional(module: str):
+    """另一位同事的模組還沒裝好（或壞掉）時回傳 None，其他功能照常。"""
+    try:
+        return importlib.import_module("assessor." + module)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _need(module: str, name: str):
+    func = getattr(_optional(module), name, None)
+    if not func:
+        raise AssessorError("這個功能還沒安裝好")
+    return func
 
 
 def _field(body: dict, key: str, required: bool = True) -> str:
@@ -135,9 +151,107 @@ def sections(package: dict, titles: dict) -> list[dict] | None:
         empty = None
         if not segments:
             empty = "有圖片或內容沒讀到" if qid in (package.get("unread_qids") or []) else "沒有寫"
-        out.append({"title": question_name(qid, titles), "prompt": segments[0].get("prompt", "") if segments else "",
+        out.append({"qid": qid, "title": question_name(qid, titles), "prompt": segments[0].get("prompt", "") if segments else "",
                     "segments": segments, "empty": empty})
     return out
+
+
+# ---------- 佇列與總覽 ----------
+
+def group_of(w: dict) -> str:
+    """check 要你看、ok 沒問題、wait 還沒評完、done 已確認、missing 沒交。"""
+    if not w.get("has_work"):
+        return "missing"
+    if w.get("confirmed"):
+        return "done"
+    if w.get("label") in ("待評", "處理中"):
+        return "wait"
+    only_saved = any(str(p).startswith("只有存檔") for p in w.get("problems") or [])
+    return "ok" if w.get("label") == "待老師確認" and not only_saved else "check"
+
+
+def platform_ready() -> bool:
+    """評分平台資料夾接好了沒（送成績只需要資料夾，平台不用開著）。"""
+    folder = export.platform_dir()
+    return bool(folder and folder.is_dir())
+
+
+def overview() -> dict:
+    out = []
+    for info in api.list_batches():
+        try:
+            counts = dict.fromkeys(("check", "ok", "wait", "done", "missing"), 0)
+            for w in api.list_works_with_identity(info["id"]):
+                counts[group_of(w)] += 1
+        except Exception:  # noqa: BLE001  一份壞掉不影響其他份
+            counts = None
+        out.append({"id": info["id"], "title": info["title"], "created": info.get("created"), "counts": counts})
+    out.sort(key=lambda b: str(b["created"]), reverse=True)
+    return {"batches": out, "platform": platform_ready()}
+
+
+def pulse() -> str:
+    """資料有沒有變：只看檔案時間與大小，不讀內容。"""
+    digest = hashlib.sha1()
+    for root, pattern in ((data_root(), "*.json"), (data_root(), "*.bin"), (rubrics_dir(), "*.json")):
+        if not root.is_dir():
+            continue
+        for f in sorted(root.rglob(pattern)):
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            digest.update(("%s %d %d\n" % (f.relative_to(root), st.st_mtime_ns, st.st_size)).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def adapter_list() -> list:
+    try:
+        return list(_need("adapters", "registry")().values())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def metric_list(package: dict) -> list[dict]:
+    """[{name, value}]；沒有中文名稱的數據不顯示。"""
+    names = {"duration": "長度（秒）", "chars": "字數", "segments": "段落數", "pages": "頁數"}
+    # 有轉接器的作品只列它自己宣告的數據（字數、段數那些通用數字在圖片和簡報上是雜訊）
+    own = next((a for a in adapter_list() if a.id == package.get("adapter")), None)
+    if own:
+        names = dict(own.metrics)
+    names.update(package.get("metric_names") or {})
+    return [{"name": names[k], "value": "有" if v is True else "沒有" if v is False else v}
+            for k, v in (package.get("metrics") or {}).items() if k in names and isinstance(v, (int, float, str))]
+
+
+def settings_view() -> dict:
+    out = {"sources": [], "detail": {}, "kinds": [], "links": [], "cloud": "", "folder": str(ROOT / "收件匣")}
+    try:
+        out["sources"] = _need("finder", "sources")()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        status = _need("connections", "status")()
+        out["detail"] = status if isinstance(status, dict) else {}
+    except Exception:  # noqa: BLE001
+        pass
+    adapters = adapter_list()
+    out["kinds"] = [{"name": a.name, "extensions": list(a.extensions)} for a in adapters]
+    # 認得哪些連結照轉接器宣告的；有平台名就用平台名（canva → Canva），沒有就用種類名
+    out["links"] = list(dict.fromkeys(r.platform.title() if r.platform else a.name for a in adapters for r in a.links))
+    classroom = _optional("classroom")
+    names = {"document": "文件", "presentation": "簡報"}
+    found = [getattr(classroom, "GOOGLE_DOC", ""), *getattr(classroom, "EXPORT_PDF", ())]
+    cloud = [names[m.rsplit(".", 1)[-1]] for m in found if m.rsplit(".", 1)[-1] in names]
+    out["cloud"] = " Google " + "與".join(cloud) if cloud else ""
+    return out
+
+
+def folder_path() -> Path:
+    try:
+        return Path(_need("connections", "inbox")())
+    except Exception:  # noqa: BLE001
+        return ROOT / "收件匣"
 
 
 # ---------- 資料 ----------
@@ -145,15 +259,32 @@ def sections(package: dict, titles: dict) -> list[dict] | None:
 def batch_view(batch: str) -> dict:
     info = next((b for b in api.list_batches() if b["id"] == batch), None)
     if not info:
-        raise AssessorError("找不到這個批次")
-    r = next((x for x in api.list_rubrics() if x["id"] == info["rubric"]), None)
-    titles = api.question_titles(info["rubric"])
+        raise AssessorError("找不到這份作業")
+    r = next((x for x in api.list_rubrics() if x["id"] == info.get("rubric")), None)
+    titles = api.question_titles(info.get("rubric"))
     works = api.list_works_with_identity(batch)
     for w in works:
         if w.get("problems"):
             w["problems"] = friendly(w["problems"], titles)
+        w["group"] = group_of(w)
+    try:
+        unmatched = [str(x) for x in _need("finder", "unmatched")(batch)]
+    except Exception:  # noqa: BLE001
+        unmatched = []
     return {"batch": info, "works": works, "compare": api.comparison(batch), "qids": r["qids"] if r else [],
-            "rubric_title": r["title"] if r else info["rubric"], "draft": bool(r and r["draft"])}
+            "rubric_id": r["id"] if r else None, "rubric_title": r["title"] if r else "",
+            "draft": bool(r and r["draft"]), "unmatched": unmatched}
+
+
+def decide_info(batch: str, state: dict) -> None:
+    """給「直接點答案」用：每個項目的題號；等級項目加上每一級的說明與分數。"""
+    rules = {i["id"]: i for i in store.batch_rubric(batch)["items"]}
+    for row in state.get("items") or []:
+        rule = rules.get(row["id"]) or {}
+        row["qid"] = rule.get("qid")
+        if rule.get("mode") == "levels":  # 換算與 scoring.score 相同：0.5 進位
+            row["options"] = [{"level": n, "text": rule["levels"][str(n)], "points": (rule["points"] * n * 2 + 4) // 8}
+                              for n in (4, 3, 2, 1, 0)]
 
 
 def work_view(batch: str, code: str) -> dict:
@@ -161,14 +292,17 @@ def work_view(batch: str, code: str) -> dict:
     media = api.media_paths(batch, code)
     person = next((w for w in api.list_works_with_identity(batch) if w["code"] == code), {})
     pkg = data["package"]
-    titles = api.question_titles(next(b["rubric"] for b in api.list_batches() if b["id"] == batch))
+    titles = api.question_titles(next(b.get("rubric") for b in api.list_batches() if b["id"] == batch))
+    extra = {f["id"]: f for f in pkg.get("frames") or []}
+    listed = lambda key: [{"id": i, "time": t, "label": extra.get(i, {}).get("label") or "",
+                           "page": extra.get(i, {}).get("page")} for i, t, _ in media[key]]
+    decide_info(batch, data["state"])
+    view = pkg.get("view") or {"video": "video", "text": "text", "pages": "pages"}.get(pkg.get("kind"), "gallery")
     return {"sections": sections(pkg, titles), "code": code, "state": data["state"],
             "person": {k: person.get(k) for k in ("class_name", "seat", "name")},
-            "package": dict({k: pkg.get(k) for k in ("kind", "status", "text", "transcript", "metrics", "frames_state")},
-                            problems=friendly(pkg.get("problems"), titles)),
-            "media": {"video": bool(media["video"]),
-                      "raw_frames": [{"id": i, "time": t} for i, t, _ in media["raw_frames"]],
-                      "frames": [{"id": i, "time": t} for i, t, _ in media["frames"]]}}
+            "package": dict({k: pkg.get(k) for k in ("kind", "status", "text", "transcript", "frames_state")},
+                            view=view, metrics=metric_list(pkg), problems=friendly(pkg.get("problems"), titles)),
+            "media": {"video": bool(media["video"]), "raw_frames": listed("raw_frames"), "frames": listed("frames")}}
 
 
 def import_fetched(batch: str, fetched: dict) -> dict:
@@ -291,9 +425,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.headers.get("Host", "") not in self.server.hosts:
                 raise HttpError(403, "拒絕連線")
-            if self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
-                raise HttpError(403, "拒絕連線")
             url = urlsplit(self.path)
+            # Google 授權完成後是從別的網站導回來；那一頁只收授權結果（connections 用 state 核對）
+            if url.path != "/oauth/callback" and self.headers.get("Sec-Fetch-Site", "none") not in ("same-origin", "none"):
+                raise HttpError(403, "拒絕連線")
             query = {k: v[0] for k, v in parse_qs(url.query).items()}
             func(url.path, query)
         except HttpError as e:
@@ -324,6 +459,14 @@ class Handler(BaseHTTPRequestHandler):
         given = self.headers.get("X-Token", "").encode("utf-8", "replace")
         return hmac.compare_digest(given, self.server.token.encode())
 
+    def _oauth(self, q):
+        try:
+            _need("connections", "google_callback")(q)
+        except AssessorError as e:
+            return self._send(400, ("連接沒有成功：%s\n回到老師頁面的「設定」再按一次「連接 Google」。" % e).encode("utf-8"),
+                              "text/plain; charset=utf-8")
+        self._headers(303, "text/plain", 0, [("Location", "/#/settings")])
+
     # ----- 讀 -----
 
     def _get(self, path, q):
@@ -333,6 +476,8 @@ class Handler(BaseHTTPRequestHandler):
             if name == "index.html":
                 body = body.replace(b"__TOKEN__", self.server.token.encode())
             return self._send(200, body, ctype)
+        if path == "/oauth/callback":
+            return self._oauth(q)
         batch, code = q.get("batch", ""), q.get("code", "")
         if path == "/media/frame":
             fid, raw = q.get("id", ""), q.get("set") == "raw"
@@ -368,6 +513,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(batch_view(batch))
             if path == "/api/work":
                 return self._json(work_view(batch, code))
+            if path == "/api/overview":
+                return self._json(overview())
+            if path == "/api/pulse":
+                return self._json({"stamp": pulse()})
+            if path == "/api/settings":
+                return self._json(settings_view())
+            if path == "/api/rubric":
+                return self._json(_need("rubric_store", "view")(q.get("id", "")))
         raise HttpError(404, "沒有這個頁面")
 
     # ----- 寫 -----
@@ -513,7 +666,66 @@ def _export(server, b):
             "confirmed": result["confirmed"], "total": result["total"]}
 
 
-ACTIONS = {"/api/create": _create, "/api/roster": _roster, "/api/links": _links, "/api/process": _process,
+def _open_folder(server, b):
+    folder = folder_path()
+    folder.mkdir(parents=True, exist_ok=True)
+    os.startfile(folder)  # noqa: S606  只開設定好的收件匣
+    return {"folder": str(folder)}
+
+
+def _set_folder(server, b):
+    _need("connections", "set_folder")(_field(b, "path"))
+    return {}
+
+
+def _set_platform(server, b):
+    _need("connections", "set_platform_dir")(_field(b, "path"))
+    return {}
+
+
+def _set_key(server, b):
+    _need("connections", "set_firebase_key")(_field(b, "path"))
+    return {}
+
+
+def _google_connect(server, b):
+    if b.get("client_id") or b.get("secret"):
+        _need("connections", "set_google_client")(_field(b, "client_id"), _field(b, "secret"))
+    return {"url": _need("connections", "google_auth_url")()}
+
+
+def _google_disconnect(server, b):
+    _need("connections", "google_disconnect")()
+    return {}
+
+
+def _rubric_update(server, b):
+    changes = b.get("changes")
+    if not isinstance(changes, dict):
+        raise AssessorError("格式不對")
+    result = _need("rubric_store", "update")(_field(b, "id"), changes)
+    return result if isinstance(result, dict) else {}
+
+
+def _rubric_approve(server, b):
+    _need("rubric_store", "approve")(_field(b, "id"))
+    return {}
+
+
+def _rubric_assign(server, b):
+    _need("rubric_store", "assign")(_field(b, "batch"), _field(b, "id"))
+    return {}
+
+
+def _to_platform(server, b):
+    return export.to_platform(_field(b, "batch"))
+
+
+ACTIONS = {"/api/open_folder": _open_folder, "/api/set_folder": _set_folder, "/api/set_platform": _set_platform,
+           "/api/set_key": _set_key, "/api/google_connect": _google_connect,
+           "/api/google_disconnect": _google_disconnect, "/api/rubric_update": _rubric_update,
+           "/api/rubric_approve": _rubric_approve, "/api/rubric_assign": _rubric_assign,
+           "/api/to_platform": _to_platform, "/api/create": _create, "/api/roster": _roster, "/api/links": _links, "/api/process": _process,
            "/api/release": _release, "/api/save": _save, "/api/confirm": _confirm,
            "/api/firebase_classes": _firebase_classes, "/api/fetch_firebase": _fetch_firebase,
            "/api/classroom_courses": _courses, "/api/classroom_coursework": _coursework,
@@ -523,12 +735,13 @@ ACTIONS = {"/api/create": _create, "/api/roster": _roster, "/api/links": _links,
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--open", action="store_true", help="啟動後開瀏覽器")
+    ap.add_argument("--port", type=int, default=PORT, help="測試用；Google 授權固定回到 8795")
     args = ap.parse_args()
-    url = "http://%s:%d/" % (HOST, PORT)
+    url = "http://%s:%d/" % (HOST, args.port)
     try:
-        server = Server()
+        server = Server(args.port)
     except OSError:
-        print("8795 埠已被使用。老師介面可能已經開著：" + url)
+        print("%d 埠已被使用。老師介面可能已經開著：%s" % (args.port, url))
         raise SystemExit(1) from None
     print("老師介面：%s\n關掉這個視窗就停止。" % url, flush=True)
     if args.open:

@@ -1,5 +1,6 @@
 import http.client
 import json
+import re
 import sys
 import threading
 import types
@@ -235,3 +236,87 @@ def test_logs_have_no_names(client, report_batch, capfd):
     client.get("/api/batch?batch=" + report_batch)
     captured = capfd.readouterr()
     assert NAME not in captured.out + captured.err
+
+
+def test_queue_groups_and_overview(client, report_batch):
+    code = api.import_items(report_batch, [{"class_name": CLASS, "seat": SEAT, "name": NAME, "source": "file",
+                                            "answers": ANSWERS}])[0]["code"]
+    group = lambda: next(w["group"] for w in web.batch_view(report_batch)["works"] if w["code"] == code)
+    assert group() == "wait"
+    before = web.pulse()
+    store.submit_judgement(report_batch, code, judgement({"segment": "s01"}))
+    assert web.pulse() != before and group() == "ok"
+    status, _, body = client.get("/api/overview")
+    counts = json.loads(body)["batches"][0]["counts"]
+    assert status == 200 and counts == {"check": 0, "ok": 1, "wait": 0, "done": 0, "missing": 1}
+    api.confirm_work(report_batch, code)
+    assert group() == "done"
+    assert web.group_of({"has_work": True, "label": "有待確認"}) == "check"
+    assert web.group_of({"has_work": True, "label": "待老師確認", "problems": ["只有存檔，還沒繳交"]}) == "check"
+
+
+def test_oauth_callback_only_exception(client, monkeypatch):
+    seen = []
+    fake = types.ModuleType("assessor.connections")
+    fake.google_callback = seen.append
+    monkeypatch.setitem(sys.modules, "assessor.connections", fake)
+    cross = {"Sec-Fetch-Site": "cross-site"}
+    status, headers, _ = client.get("/oauth/callback?code=c&state=s", token=False, **cross)
+    assert status == 303 and headers["Location"] == "/#/settings" and seen == [{"code": "c", "state": "s"}]
+    assert client.get("/", token=False, **cross)[0] == 403
+    assert client.get("/oauth/callback", token=False, Host="evil.example")[0] == 403
+
+
+def test_settings_and_rubric_routes_use_colleague_modules(client, monkeypatch, report_batch):
+    calls = []
+    finder = types.ModuleType("assessor.finder")
+    finder.sources = lambda: [{"id": "folder", "name": "指定資料夾", "ready": True, "hint": ""}]
+    finder.unmatched = lambda batch: ["不知道是誰.pdf"]
+    conn = types.ModuleType("assessor.connections")
+    conn.set_platform_dir = calls.append
+    store_mod = types.ModuleType("assessor.rubric_store")
+    store_mod.view = lambda i: {"id": i, "title": "甲", "status": "draft", "items": []}
+    store_mod.update = lambda i, changes: calls.append((i, changes)) or {"id": i}
+    store_mod.approve = calls.append
+    for name, module in (("finder", finder), ("connections", conn), ("rubric_store", store_mod)):
+        monkeypatch.setitem(sys.modules, "assessor." + name, module)
+    assert json.loads(client.get("/api/settings")[2])["sources"][0]["ready"] is True
+    assert web.batch_view(report_batch)["unmatched"] == ["不知道是誰.pdf"]
+    assert json.loads(client.get("/api/rubric?id=t-report")[2])["status"] == "draft"
+    client.ok("/api/set_platform", {"path": "D:\\平台"})
+    client.ok("/api/rubric_update", {"id": "t-report", "changes": {"items": []}})
+    client.ok("/api/rubric_approve", {"id": "t-report"})
+    assert calls == ["D:\\平台", ("t-report", {"items": []}), "t-report"]
+
+
+def test_page_words(client):
+    page = client.get("/", token=False)[2].decode() + client.get("/app.js", token=False)[2].decode()
+    strings = re.findall(r'"([^"\n]*[一-鿿][^"\n]*)"|`([^`\n]*[一-鿿][^`\n]*)`', page.split("const plain", 1)[1])
+    shown = "\n".join(a or b for a, b in strings)
+    for word in ("批次", "規準", "代號", "Firebase", "原始分", "權杖", "JSON"):
+        assert word not in shown, word
+
+
+def test_settings_kinds_come_from_adapters(client):
+    v = web.settings_view()
+    assert {"簡報", "Scratch 專案"} <= {k["name"] for k in v["kinds"]}
+    assert {"Canva", "Scratch 專案"} <= set(v["links"]) and "Google" in v["cloud"]
+    assert [m["name"] for m in web.metric_list({"adapter": "slides", "metrics": {"page_count": 3, "chars": 9}})] == ["投影片數"]
+
+
+def test_decide_by_clicking(client, report_batch):
+    """不確定的項目：給頁面各等級的分數，點完存成老師的分數後就能確認。"""
+    code = api.import_items(report_batch, [{"class_name": CLASS, "seat": SEAT, "name": NAME, "source": "file",
+                                            "answers": ANSWERS}])[0]["code"]
+    j = judgement({"segment": "s01"})
+    j["items"][0]["checks"][1] = {"id": "b", "result": "unsure"}
+    j["items"][1] = {"id": "lv", "level": "unsure"}
+    store.submit_judgement(report_batch, code, j)
+    rows = {r["id"]: r for r in web.work_view(report_batch, code)["state"]["items"]}
+    assert rows["chk"]["status"] == "待確認" and [c["id"] for c in rows["chk"]["checks"] if c["problem"]] == ["b"]
+    assert [(o["level"], o["points"]) for o in rows["lv"]["options"]] == [(4, 10), (3, 8), (2, 5), (1, 3), (0, 0)]
+    client.ok("/api/save", {"batch": report_batch, "code": code,
+                            "items": [{"id": "chk", "points": 30, "comment": None}, {"id": "lv", "points": 8, "comment": None}]})
+    state = web.work_view(report_batch, code)["state"]
+    assert not [r for r in state["items"] if r["status"] == "待確認"] and state["final"] is not None
+    assert client.ok("/api/confirm", {"batch": report_batch, "works": [{"code": code, "judgement_no": 1}]})["done"] == 1
