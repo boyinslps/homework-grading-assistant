@@ -76,6 +76,45 @@ def _pdf_pictures(page) -> int:
     return n
 
 
+def _pdf_lines(page) -> list:
+    """頁面文字層的每一行和位置。依內容順序分行，疊在一起的兩段字不會混在一起。"""
+    textpage = page.get_textpage()
+    width, height = page.get_size()
+    if page.get_rotation():
+        width, height = height, width  # 轉過的頁面座標對不上，只留文字
+    lines, chars, box = [], [], None
+
+    def flush():
+        nonlocal chars, box
+        text = "".join(chars).strip()
+        if text:
+            quad = None
+            if box and not page.get_rotation():
+                x0, y0, x1, y1 = box[0] / width, 1 - box[3] / height, box[2] / width, 1 - box[1] / height
+                quad = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+            lines.append({"text": text, "quad": quad})
+        chars, box = [], None
+
+    for i in range(textpage.count_chars()):
+        ch = textpage.get_text_range(i, 1)
+        if ch in ("\r", "\n", ""):
+            flush()
+            continue
+        if ch.isspace():
+            chars.append(ch)
+            continue
+        left, bottom, right, top = textpage.get_charbox(i, loose=True)
+        if box:
+            size = max(top - bottom, box[3] - box[1])
+            if abs((top + bottom) - (box[1] + box[3])) > size or not -size <= left - box[2] <= 3 * size:
+                flush()
+        chars.append(ch)
+        box = [left, bottom, right, top] if box is None else [
+            min(box[0], left), min(box[1], bottom), max(box[2], right), max(box[3], top)]
+    flush()
+    return lines
+
+
 def render_pdf(path, ctx, content: Content, offset: int, with_text: bool) -> int:
     """PDF 的每頁轉圖（可另取文字），回傳頁數。"""
     import pypdfium2
@@ -101,7 +140,7 @@ def render_pdf(path, ctx, content: Content, offset: int, with_text: bool) -> int
                 width, height = page.get_size()
                 target = ctx.tmp / ("page%03d.png" % (len(content.images) + 1))
                 page.render(scale=LONG_SIDE / max(width, height, 1)).to_pil().save(target)
-                content.images.append(Image(path=target, page=number))
+                content.images.append(Image(path=target, page=number, lines=_pdf_lines(page)))
             else:
                 content.problems.append("頁數太多，後面的頁面沒有轉成圖")
     finally:

@@ -56,6 +56,7 @@ class Image:
     label: str = ""
     page: int | None = None
     time: float | None = None
+    lines: list | None = None   # 整頁畫面上原本有哪些字：[{"text", "quad": 四個角（佔寬高比例）或 None}]，塗姓名後交叉檢查用
 
 
 @dataclass

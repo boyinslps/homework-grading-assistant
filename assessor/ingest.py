@@ -183,11 +183,11 @@ THUMB = (480, 300)
 HERO = "開始畫面"      # Scratch 的開始畫面在總覽圖放大、也當縮圖
 
 
-def _font():
+def _font(size: int = 20):
     try:
-        return ImageFont.truetype(r"C:\Windows\Fonts\msjh.ttc", 20)
+        return ImageFont.truetype(r"C:\Windows\Fonts\msjh.ttc", size)
     except OSError:
-        return ImageFont.load_default(20)
+        return ImageFont.load_default(size)
 
 
 def _caption(frame: dict) -> str:
@@ -278,6 +278,68 @@ def _finish_frames(batch, code, d, pkg, state, status, problem=None):
     store.save_package(batch, code, pkg)
 
 
+COVERED = "有辨識不出來的姓名，已先把那個位置蓋掉"
+BLOCKED = "有頁面的姓名沒遮乾淨，那一頁先擋住，文字照常看得到"
+
+
+def _inside(box, quad) -> bool:
+    """塗掉的框有一半以上落在這個文字範圍裡。"""
+    xs, ys = [p[0] for p in quad], [p[1] for p in quad]
+    w = min(box[2], max(xs)) - max(box[0], min(xs))
+    h = min(box[3], max(ys)) - max(box[1], min(ys))
+    return w > 0 and h > 0 and w * h >= 0.5 * (box[2] - box[0]) * (box[3] - box[1])
+
+
+def _block_page(path: Path):
+    with Image.open(path) as im:
+        size = im.size
+    page = Image.new("RGB", size, (209, 209, 214))
+    draw = ImageDraw.Draw(page)
+    text = "這一頁有姓名沒遮乾淨，先擋住"
+    font = _font(max(16, min(48, size[0] // 20)))
+    draw.text(((size[0] - draw.textlength(text, font=font)) / 2, size[1] / 2 - font.size), text,
+              fill=(28, 28, 30), font=font)
+    page.save(path, quality=88)
+
+
+def _cross_check(path: Path, lines: list, found: list, names, extra) -> str | None:
+    """原文有姓名的行，畫面上要塗到同樣多處。沒塗到的：知道位置就蓋那一塊，不知道就擋整頁。"""
+    named = [x for x in lines if redact.NAME_MARK in x["t"]]
+    # 姓名剛好斷在兩行：整頁接起來看才找得到，位置不明
+    whole = redact.mask("".join(x["t"] for x in lines), names, extra).count(redact.NAME_MARK)
+    split = max(0, whole - sum(x["t"].count(redact.NAME_MARK) for x in lines))
+    spare = list(found)
+    areas, unplaced = {}, split
+    for x in named:
+        if x["q"]:
+            key = tuple(map(tuple, x["q"]))
+            areas[key] = areas.get(key, 0) + 1
+        else:
+            unplaced += 1
+    cover = []
+    for quad, need in areas.items():
+        hits = [b for b in spare if _inside(b, quad)][:need]
+        for b in hits:
+            spare.remove(b)
+        if len(hits) < need:
+            cover.append(quad)
+    if unplaced > len(spare):
+        _block_page(path)
+        return BLOCKED
+    if not cover:
+        return None
+    with Image.open(path) as im:
+        page = im.convert("RGB")
+    draw = ImageDraw.Draw(page)
+    pad = max(3, page.width // 200)
+    for quad in cover:
+        points = [(px * page.width, py * page.height) for px, py in quad]
+        draw.polygon(points, fill=(40, 40, 40))
+        draw.line(points + points[:1], fill=(40, 40, 40), width=pad * 2)
+    page.save(path, quality=88)
+    return COVERED
+
+
 def redact_frames(batch: str, code: str, names, extra=()) -> dict:
     """本機呼叫：遮文字與逐字稿、OCR 塗掉畫面上的姓名。OCR 不可用就擋住圖片。"""
     with store.work_lock(batch, code) as d:
@@ -291,6 +353,9 @@ def redact_frames(batch: str, code: str, names, extra=()) -> dict:
         for f in pkg.get("frames") or []:
             if "label" in f:
                 f["label"] = redact.mask(f["label"], names, extra)
+        for lines in (pkg.get("frame_lines") or {}).values():
+            for x in lines:
+                x["t"] = redact.mask(x["t"], names, extra)
         if not pkg.get("frames"):  # 只有文字：遮完就能放行
             _finish_frames(batch, code, d, pkg, "redacted", "ready")
             return pkg
@@ -304,6 +369,14 @@ def redact_frames(batch: str, code: str, names, extra=()) -> dict:
             shutil.rmtree(d / "frames", ignore_errors=True)
             _finish_frames(batch, code, d, pkg, "unchecked", "needs_review", NOT_CHECKED)
         else:
+            notes = []
+            for f, (_, out) in zip(pkg["frames"], pairs):
+                lines = (pkg.get("frame_lines") or {}).get(f["id"])
+                found = redact.last_boxes.pop(str(out), [])
+                if lines:
+                    notes.append(_cross_check(out, lines, found, names, extra))
+            pkg["problems"] = [p for p in pkg["problems"] if p not in (COVERED, BLOCKED)]
+            pkg["problems"] += [n for n in dict.fromkeys(notes) if n]
             _sheet(d, pkg["frames"])
             _thumb(d, pkg)
             _finish_frames(batch, code, d, pkg, "redacted", "ready")

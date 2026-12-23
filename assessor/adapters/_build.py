@@ -7,6 +7,7 @@ import io
 import os
 import shutil
 import tempfile
+import unicodedata
 from pathlib import Path
 
 from PIL import Image as Pil
@@ -200,7 +201,7 @@ def _write(d: Path, code, content, used, paths, texts, notes, names, extra, old)
             for s in content.transcript:
                 s["text"] = mask(s["text"])
 
-    frames = []
+    frames, frame_lines = [], {}
     if len(content.images) > MAX_IMAGES:
         problems.append("圖片太多，只看前 %d 張" % MAX_IMAGES)
     for image in content.images[:MAX_IMAGES]:
@@ -220,7 +221,12 @@ def _write(d: Path, code, content, used, paths, texts, notes, names, extra, old)
             frame["page"] = image.page
         if image.label:
             frame["label"] = mask(image.label)
+        if image.lines:
+            frame_lines[fid] = [{"t": mask(unicodedata.normalize("NFKC", x["text"])), "q": x["quad"]}
+                                for x in image.lines]
         frames.append(frame)
+    if frame_lines:
+        pkg["frame_lines"] = frame_lines
 
     metrics = dict(content.metrics)
     metrics.setdefault("duration", None)

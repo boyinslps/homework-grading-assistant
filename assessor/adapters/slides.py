@@ -1,4 +1,5 @@
 """簡報：pptx、ppt、odp。每張投影片一張整頁畫面圖，加文字與備忘稿。"""
+import math
 import shutil
 
 from . import Adapter, Content, Image, LinkRule, Section, broken_file, locked_office_file
@@ -8,7 +9,58 @@ from .pages import embedded, render_pdf
 NO_LAYOUT = "沒看到版面（這台電腦轉不出投影片畫面），只看文字和簡報裡的圖片"
 
 
-def _parse(path, content: Content, offset: int, with_images: bool) -> dict:
+EMU_PT = 12700
+
+
+def _quad(shape, transforms, slide_w, slide_h) -> list | None:
+    """文字框在投影片上的四個角（佔寬高比例）。字超出框的部分用字級估出來一起算。"""
+    try:
+        x, y, w, h = float(shape.left), float(shape.top), float(shape.width), float(shape.height)
+    except TypeError:
+        return None
+    if getattr(shape, "has_text_frame", False) and shape.has_text_frame:
+        frame = shape.text_frame
+        wrap = frame.word_wrap is not False
+        need_h, need_w = 0.0, 0.0
+        for para in frame.paragraphs:
+            sizes = [r.font.size for r in para.runs if r.font.size]
+            size = float(max(sizes)) if sizes else 28.0 * EMU_PT
+            length = sum(size if ord(c) > 0x2E7F else size * 0.55 for r in para.runs for c in r.text)
+            rows = max(1, -(-length // max(w, size))) if wrap else 1
+            need_h += rows * size * 1.2
+            need_w = max(need_w, length)
+        h = max(h, need_h + 91440)
+        if not wrap and need_w > w:
+            x, w = x - (need_w - w) / 2, need_w + (need_w - w) / 2
+    points = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+    turn = float(getattr(shape, "rotation", 0.0) or 0.0)
+    if turn:
+        points = _rotate(points, x + w / 2, y + h / 2, turn)
+    for transform in reversed(transforms):
+        points = [transform(p) for p in points]
+    return [[round(px / slide_w, 4), round(py / slide_h, 4)] for px, py in points]
+
+
+def _rotate(points, cx, cy, degrees):
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return [(cx + (px - cx) * c - (py - cy) * s, cy + (px - cx) * s + (py - cy) * c) for px, py in points]
+
+
+def _group_transform(group):
+    """群組內座標 → 外層座標。"""
+    xfrm = group._element.grpSpPr.xfrm
+    off, ext, ch_off, ch_ext = xfrm.off, xfrm.ext, xfrm.chOff, xfrm.chExt
+    sx, sy = ext.cx / (ch_ext.cx or 1), ext.cy / (ch_ext.cy or 1)
+    turn = float(group.rotation or 0.0)
+
+    def apply(point):
+        px, py = off.x + (point[0] - ch_off.x) * sx, off.y + (point[1] - ch_off.y) * sy
+        return _rotate([(px, py)], off.x + ext.cx / 2, off.y + ext.cy / 2, turn)[0] if turn else (px, py)
+
+    return apply
+
+
+def _parse(path, content: Content, offset: int, with_images: bool, lines: dict | None = None) -> dict:
     """讀 pptx 的文字、備忘稿與數據。"""
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE
@@ -21,21 +73,36 @@ def _parse(path, content: Content, offset: int, with_images: bool) -> dict:
         content.sections.append(Section(at=label, text=text, page=page))
         stats["chars"] += len("".join(text.split()))
 
-    def walk(shapes, page):
+    def shown(shape, text, page, transforms):
+        """畫面上看得到的字和它的位置。"""
+        if lines is not None:
+            try:
+                quad = _quad(shape, transforms, deck.slide_width, deck.slide_height)
+            except Exception:  # noqa: BLE001  算不出位置就當沒有位置
+                quad = None
+            lines.setdefault(page, []).extend({"text": t, "quad": quad} for t in text.split("\n") if t.strip())
+
+    def walk(shapes, page, transforms=()):
         for shape in shapes:
             if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-                walk(shape.shapes, page)
+                try:
+                    inner = transforms + (_group_transform(shape),)
+                except Exception:  # noqa: BLE001
+                    inner = transforms
+                walk(shape.shapes, page, inner)
                 continue
             if shape.has_text_frame:
                 text = "\n".join(t for t in ("".join(r.text for r in p.runs).strip()
                                              for p in shape.text_frame.paragraphs) if t)
                 if text:
                     add(text, page)
+                    shown(shape, text.replace("\v", "\n"), page, transforms)
             elif getattr(shape, "has_table", False) and shape.has_table:
                 for row in shape.table.rows:
                     text = "｜".join(c.text.strip() for c in row.cells if c.text.strip())
                     if text:
                         add(text, page)
+                        shown(shape, text, page, transforms)
             for blip in shape._element.iter(qn("a:blip")):
                 rid = blip.get(qn("r:embed"))
                 if rid:
@@ -74,11 +141,11 @@ def _one(path, ctx, content: Content, offset: int, index: int) -> dict:
     if not shots:
         pdf = _office.libre_pdf(source, work)
     text_source = source if ext == ".pptx" else work / "copy.pptx"
-    stats = None
+    stats, lines = None, {}
     if text_source.is_file():
-        stats = _parse(text_source, content, offset, with_images=not shots and pdf is None)
+        stats = _parse(text_source, content, offset, with_images=not shots and pdf is None, lines=lines)
     if shots:
-        content.images += [Image(path=p, page=offset + i) for i, p in enumerate(shots, 1)]
+        content.images += [Image(path=p, page=offset + i, lines=lines.get(offset + i)) for i, p in enumerate(shots, 1)]
         return stats or {"pages": len(shots), "images": 0, "animated": 0, "chars": 0}
     if pdf is not None:
         pages = render_pdf(pdf, ctx, content, offset, with_text=stats is None)

@@ -109,6 +109,7 @@ _slots = threading.Semaphore(_worker_count())
 _idle: list = []
 _idle_lock = threading.Lock()
 _done: dict = {}   # (原圖指紋, 名單) → 塗好的內容；一模一樣的頁面不重複辨識
+last_boxes: dict = {}   # 輸出圖路徑 → 這張圖上塗掉的姓名框 [x0, y0, x1, y1]（佔寬高的比例）
 
 
 def shutdown():
@@ -127,8 +128,9 @@ def _one_image(src, dst, tokens, timeout) -> int | None:
     data = Path(src).read_bytes()
     key = (hashlib.sha256(data).digest(), tuple(tokens))
     if key in _done:
-        out, hits = _done[key]
+        out, hits, boxes = _done[key]
         Path(dst).write_bytes(out)
+        last_boxes[str(dst)] = boxes
         return hits
     python = str(ocr_python())
     with _slots:
@@ -147,8 +149,9 @@ def _one_image(src, dst, tokens, timeout) -> int | None:
         with _idle_lock:
             _idle.append(worker)
     hits = int(res.get("hits", 0))
+    boxes = last_boxes[str(dst)] = (res.get("boxes") or [[]])[0]
     if len(_done) < 200:
-        _done[key] = (Path(dst).read_bytes(), hits)
+        _done[key] = (Path(dst).read_bytes(), hits, boxes)
     return hits
 
 

@@ -15,9 +15,9 @@ def norm(s):
     return re.sub(r"[\s·•‧・.,:：、_\-]+", "", s).lower()
 
 
-def hit(text, names):
+def hit(text, names, classes=True):
     t = norm(text)
-    if CLASS_RE.search(t):
+    if classes and CLASS_RE.search(t):
         return True
     for n in (norm(x) for x in names):
         if n and n in t:
@@ -78,7 +78,7 @@ def read_boxes(engine, img, cv2, np):
 
 
 def redact(engine, job, cv2, np):
-    total = 0
+    total, found = 0, []
     for src, dst in job["images"]:
         img = cv2.imdecode(np.fromfile(src, dtype=np.uint8), cv2.IMREAD_COLOR)
         if img is None:
@@ -97,11 +97,14 @@ def redact(engine, job, cv2, np):
             pad = max(3, (y1 - y0) // 6)
             cv2.rectangle(img, (x0 - pad, y0 - pad), (x1 + pad, y1 + pad), (40, 40, 40), -1)
         total += len(bad)
+        h, w = img.shape[:2]
+        found.append([[rects[i][0] / w, rects[i][1] / h, rects[i][2] / w, rects[i][3] / h]
+                      for i in sorted(bad) if hit(txts[i], job["names"], False) or not CLASS_RE.search(norm(txts[i]))])
         ok, enc = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
         if not ok:
             return {"ok": False}
         enc.tofile(dst)
-    return {"ok": True, "hits": total}
+    return {"ok": True, "hits": total, "boxes": found}
 
 
 def main():
