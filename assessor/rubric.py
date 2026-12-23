@@ -1,0 +1,81 @@
+"""規準載入、驗證、雜湊。"""
+import hashlib
+import json
+import re
+
+from .common import AssessorError, rubrics_dir
+
+MODES = ("auto", "checklist", "levels", "feedback")
+_ID = re.compile(r"[A-Za-z0-9_-]{1,40}")
+
+
+def _bad(msg):
+    raise AssessorError("規準格式錯誤：" + msg)
+
+
+def _int(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def validate(r: dict) -> dict:
+    if not isinstance(r, dict):
+        _bad("不是物件")
+    for key in ("id", "title", "version", "kind", "items"):
+        if key not in r:
+            _bad("缺少 " + key)
+    if not _ID.fullmatch(str(r["id"])):
+        _bad("id 只能用英數字、-、_")
+    if not isinstance(r["items"], list) or not r["items"]:
+        _bad("items 是空的")
+    seen = set()
+    for it in r["items"]:
+        if not _ID.fullmatch(str(it.get("id", ""))) or it["id"] in seen:
+            _bad("項目 id 缺少、重複或格式不對")
+        seen.add(it["id"])
+        mode, pts = it.get("mode"), it.get("points")
+        if mode not in MODES or not _int(pts) or not it.get("title"):
+            _bad("項目 %s 的 mode、points 或 title 不對" % it["id"])
+        if mode == "auto":
+            rule = it.get("rule") or {}
+            if not rule.get("metric") or not any(k in rule for k in ("min", "max", "equals")):
+                _bad("項目 %s 缺少自動計分規則" % it["id"])
+        elif mode == "checklist":
+            checks = it.get("checks") or []
+            ids = [c.get("id") for c in checks]
+            if not checks or len(set(ids)) != len(ids) or not all(c.get("desc") and _int(c.get("points")) for c in checks):
+                _bad("項目 %s 的 checks 不對" % it["id"])
+            if sum(c["points"] for c in checks) != pts:
+                _bad("項目 %s 的檢核點配分加總不等於 points" % it["id"])
+        elif mode == "levels":
+            if set((it.get("levels") or {}).keys()) != {"0", "1", "2", "3", "4"}:
+                _bad("項目 %s 的 levels 要有 0 到 4" % it["id"])
+        elif pts != 0:
+            _bad("feedback 項目的 points 必須是 0")
+    return r
+
+
+def digest(r: dict) -> str:
+    return hashlib.sha256(json.dumps(r, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def max_score(r: dict) -> int:
+    return sum(i["points"] for i in r["items"])
+
+
+def available() -> dict:
+    """{規準 id: (內容, 檔案路徑)}；壞掉的檔案略過。"""
+    out = {}
+    for p in sorted(rubrics_dir().glob("*.json")):
+        try:
+            r = validate(json.loads(p.read_text("utf-8-sig")))
+        except (ValueError, AssessorError, AttributeError, TypeError, KeyError):
+            continue
+        out[r["id"]] = (r, p)
+    return out
+
+
+def load(rubric_id: str) -> dict:
+    found = available().get(rubric_id)
+    if not found:
+        raise AssessorError("找不到規準，或規準檔格式錯誤")
+    return found[0]

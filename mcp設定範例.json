@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "assessor-grade": {
+      "command": "D:\\claude 工作區\\作品評量機器人\\.venv\\Scripts\\python.exe",
+      "args": ["-X", "utf8", "-m", "assessor.mcp_server", "--role", "grade"],
+      "env": {"PYTHONPATH": "D:\\claude 工作區\\作品評量機器人"}
+    }
+  }
+}

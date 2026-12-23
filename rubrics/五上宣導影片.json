@@ -1,0 +1,40 @@
+{
+  "draft": true,
+  "id": "g5-video",
+  "title": "五年級解說宣導影片（草稿，待老師確認）",
+  "version": 1,
+  "kind": "video",
+  "context": "五年級學生用 Canva 做的直式解說影片（冷知識、謠言或事實澄清）。課堂教過、做過的是：最上面一個從頭到尾的標題、一句台詞一段字幕放在下方、字幕大小位置一致、每句至少一個素材（圖片）且放在中間圖片區、不蓋住標題與字幕、內容分成問題→解釋→結論。轉場、動畫、音效、AI 配音、片尾來源頁不列入分數（沒有聲音是正常的）。影格是抽樣畫面，看不清楚就答 unsure。內容是否屬實由老師判斷，不在這裡給分。影格上的深色色塊是系統遮掉的姓名，不可扣分。",
+  "items": [
+    {"id": "length_basic", "title": "影片長度 25～60 秒", "mode": "auto", "points": 10, "rule": {"metric": "duration", "min": 25, "max": 60}},
+    {"id": "length_target", "title": "影片長度在目標 30～45 秒", "mode": "auto", "points": 10, "rule": {"metric": "duration", "min": 30, "max": 45}},
+    {"id": "title", "title": "標題", "mode": "checklist", "points": 15, "checks": [
+      {"id": "has", "desc": "畫面上方有看得懂主題的標題", "points": 10},
+      {"id": "keep", "desc": "標題從頭到尾都在最上面（抽到的影格都看得到）", "points": 5}
+    ]},
+    {"id": "subtitle", "title": "字幕", "mode": "checklist", "points": 20, "checks": [
+      {"id": "each", "desc": "每個內容畫面都有一句台詞字幕", "points": 10},
+      {"id": "same", "desc": "字幕固定在下方，各畫面大小位置一致、讀得清楚", "points": 10}
+    ]},
+    {"id": "material", "title": "素材", "mode": "checklist", "points": 25, "checks": [
+      {"id": "each", "desc": "每一句字幕都配有至少一個圖片或影片素材", "points": 10},
+      {"id": "match", "desc": "素材和那一句字幕的意思有關", "points": 10},
+      {"id": "clear_area", "desc": "素材沒有蓋住標題或字幕", "points": 5}
+    ]},
+    {"id": "layout", "title": "畫面整齊清楚", "mode": "levels", "points": 10, "levels": {
+      "4": "素材大小位置整齊、都清晰，版面一看就懂",
+      "3": "大致整齊清晰，只有一兩張偏小、模糊或歪",
+      "2": "好幾張素材大小位置凌亂或模糊",
+      "1": "大部分畫面凌亂，內容不易看懂",
+      "0": "看不出版面安排"
+    }},
+    {"id": "story", "title": "三段式說明", "mode": "levels", "points": 10, "levels": {
+      "4": "問題、解釋、結論都有，順序清楚，結論回答了開頭",
+      "3": "三段都有，但有一段比較弱或重複",
+      "2": "只看得出兩段",
+      "1": "只有零散的句子",
+      "0": "看不出在說明什麼"
+    }},
+    {"id": "advice", "title": "給學生的建議", "mode": "feedback", "points": 0}
+  ]
+}
