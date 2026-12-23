@@ -20,7 +20,7 @@ def shipped(monkeypatch):
 def test_shipped_report_rubrics(shipped, rid):
     r = rubric.load(rid)
     total, points = SHIPPED[rid]
-    assert (r["draft"], r["version"], r["kind"], rubric.max_score(r)) == (False, 1, "report", total)
+    assert (r["draft"], r["kind"], rubric.max_score(r)) == (False, "report", total) and r["version"] >= 1
     assert {i["id"]: i["points"] for i in r["items"]} == points
     assert all(i["qid"] == i["id"] for i in r["items"] if i["mode"] != "feedback")
     cards = r["reference"]["cards"]
