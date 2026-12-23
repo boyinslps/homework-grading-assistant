@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import api, export, store
+from . import api, export, store, scoring
 from .common import FRAME_RE, ROOT, AssessorError, data_root, rubrics_dir
 
 HOST, PORT = "127.0.0.1", 8795
@@ -282,9 +282,9 @@ def decide_info(batch: str, state: dict) -> None:
     for row in state.get("items") or []:
         rule = rules.get(row["id"]) or {}
         row["qid"] = rule.get("qid")
-        if rule.get("mode") == "levels":  # 換算與 scoring.score 相同：0.5 進位
-            row["options"] = [{"level": n, "text": rule["levels"][str(n)], "points": (rule["points"] * n * 2 + 4) // 8}
-                              for n in (4, 3, 2, 1, 0)]
+        if rule.get("mode") == "levels":
+            row["options"] = [{"level": n, "text": rule["levels"][str(n)],
+                               "points": scoring.level_points(rule["points"], n)} for n in (4, 3, 2, 1, 0)]
 
 
 def work_view(batch: str, code: str) -> dict:

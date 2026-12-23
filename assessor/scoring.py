@@ -69,6 +69,11 @@ def check_evidence(evidence, package) -> str | None:
     return None
 
 
+def level_points(points: int, level: int) -> int:
+    """等級項目的得分：配分 × 等級 ÷ 4，四捨五入、0.5 進位。正式計分與頁面預估共用。"""
+    return (points * level * 2 + 4) // 8
+
+
 def _text(v) -> str:
     return str(v or "").strip()[:_MAX_COMMENT]
 
@@ -171,7 +176,7 @@ def score(rubric: dict, package: dict, judgement: dict) -> dict:
             if why:
                 row.update(points=None, status=PENDING, notes=[why])
             else:
-                row["points"] = (it["points"] * level * 2 + 4) // 8  # 四捨五入，0.5 進位
+                row["points"] = level_points(it["points"], level)
         if answered == "unread":
             row["status"] = PENDING
             row["notes"].append("這一題有圖片或內容沒讀到")

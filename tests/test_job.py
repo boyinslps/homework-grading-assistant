@@ -95,3 +95,20 @@ def test_send_output_has_no_identity_or_path(monkeypatch, report_batch):
         "count": 2, "skipped": [{"who": "6-20 班 40 號", "reason": "沒有對應的學習單"}], "file": b + ".json"})
     out = job.run("send", {"batch": report_batch})["result"]
     assert out == {"count": 2, "skipped": 1, "skipped_reasons": ["沒有對應的學習單"]}
+
+
+def test_page_estimate_matches_official_score():
+    from assessor import rubric, scoring, store, web
+    levels = {str(i): "說明" for i in range(5)}
+    for points in range(0, 21):
+        r = {"items": [{"id": "lv", "title": "t", "mode": "levels", "points": points, "levels": levels}]}
+        state = {"items": [{"id": "lv"}]}
+        original, store.batch_rubric = store.batch_rubric, lambda b: r
+        try:
+            web.decide_info("B-AAAAAA", state)
+        finally:
+            store.batch_rubric = original
+        for option in state["items"][0]["options"]:
+            pkg = {"text": [{"at": "s01", "text": "內容"}]}
+            judged = {"items": [{"id": "lv", "level": option["level"], "evidence": [{"segment": "s01"}]}]}
+            assert scoring.score(r, pkg, judged)["total"] == option["points"]

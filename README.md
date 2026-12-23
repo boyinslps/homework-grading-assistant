@@ -29,7 +29,7 @@
 ### 接 Claude
 
 ```
-claude mcp add 作品評量 -e PYTHONPATH="D:\claude 工作區\作品評量機器人" -- "D:\claude 工作區\作品評量機器人\.venv\Scripts\python.exe" -X utf8 -m assessor.mcp_server
+claude mcp add assessor -e PYTHONPATH="D:\claude 工作區\作品評量機器人" -- "D:\claude 工作區\作品評量機器人\.venv\Scripts\python.exe" -X utf8 -m assessor.mcp_server
 ```
 
 再把 `skills\作品評量\` 整個資料夾複製到 `%USERPROFILE%\.claude\skills\`。其他 Agent 用 stdio，設定範例見 `mcp設定範例.json`。
