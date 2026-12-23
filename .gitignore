@@ -1,0 +1,10 @@
+# 學生資料與金鑰，絕不進 git
+data/
+匯出/
+*.secret.json
+config.json
+# 執行環境
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
