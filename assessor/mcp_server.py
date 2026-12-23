@@ -246,12 +246,17 @@ def _criteria(r: dict) -> list[str]:
 def _generic_rubrics(batch: str) -> list[dict]:
     """可用的現成標準，最適合這份作業的排第一個。"""
     kind = store.get_batch(batch).get("kind")
-    kinds = {p["kind"] for p in (store.load_package(batch, c) for c in store.codes(batch))
-             if p["status"] != "unreadable"}
-    best = "general"  # 混合種類、文件、圖片、影片都用通用的
+    pkgs = [p for p in (store.load_package(batch, c) for c in store.codes(batch)) if p["status"] != "unreadable"]
+    kinds = {p["kind"] for p in pkgs}
+    best = "general"  # 混合種類、單頁文件、圖片、影片都用通用的
     if len(kinds) == 1:
-        best = {"slides": "general-slides", "scratch": "general-scratch", "model3d": "general-model3d"}.get(
-            next(iter(kinds)), "general")
+        best = {"scratch": "general-scratch", "model3d": "general-model3d"}.get(next(iter(kinds)), best)
+    # 簡報，或多頁的手冊（有圖，或整頁就是圖、沒有文字層）佔多數；混了圖片、程式等其他種類就用通用的
+    booklets = sum(p["kind"] == "slides" or (p["kind"] == "pages" and (p["metrics"].get("page_count") or 0) >= 2
+                                             and bool(p["metrics"].get("images") or not p["metrics"].get("chars")))
+                   for p in pkgs)
+    if kinds <= {"slides", "pages"} and booklets * 2 > len(pkgs):
+        best = "general-slides"
     found = [(x, v[0]) for x, v in rubric.available().items()
              if (x == "general" or x.startswith("general-")) and rubric_store.compatible(v[0]["kind"], kind)]
     return [{"rubric_id": x, "title": r["title"], "會看": _criteria(r)}
@@ -444,7 +449,8 @@ def _work_images(batch: str, code: str, pkg: dict) -> list[tuple]:
 
 def next_works(batch: str, limit: int = 5, show_rubric: bool = False) -> list:
     """拿接下來要評的幾件：作品文字、圖片、數據、問題，以及規準與交回格式（規準只在第一次附；忘了就 show_rubric=true）。
-    看完用 submit_judgements 一次交回，再呼叫 next_works，直到 works 是空的。"""
+    一次最多 10 件（limit，預設 5）；圖片共 6 張或文字太多時會少給。看完用 submit_judgements 一次交回，
+    回傳說還有才再呼叫；說「全部評完」就直接 grading_status。"""
     if not store.get_batch(batch).get("rubric"):
         _default_rubric(batch)
     if any(store.load_package(batch, c).get("frames_state") == "waiting" for c in store.codes(batch)):
@@ -482,6 +488,7 @@ def next_works(batch: str, limit: int = 5, show_rubric: bool = False) -> list:
         _rubric_shown.difference_update({x for x in _rubric_shown if x[0] == batch and x != shown})
         _rubric_shown.add(shown)
         part = dict(r, items=[i for i in r["items"] if i["mode"] == "feedback" or i["id"] in needed])
+        head["上限"] = "一次最多給 %d 件（圖片共 %d 張，圖或字多就少給）" % (max(1, min(int(limit), 10)), MAX_IMAGES)
         head.update(規準={k: part[k] for k in ("title", "context", "items", "reference") if k in part},
                     交回格式=_template(part, "W-XXXXXX"), 證據=EVIDENCE_HELP + ' auto 項目由程式算，不用交。')
     if guides:
@@ -522,7 +529,7 @@ def submit_judgements(batch: str, judgements: list[dict]) -> str:
             problems.append({"code": code, "待確認": {i["id"]: i["notes"] for i in res["items"] if i["id"] in res["pending"]}})
     left = len(_todo(batch))
     step = ("還有 %d 件，呼叫 next_works(\"%s\")。" % (left, batch) if left
-            else "都交了。呼叫 grading_status(\"%s\")。" % batch)
+            else "全部評完，不用再呼叫 next_works。直接呼叫 grading_status(\"%s\")。" % batch)
     if problems:
         step = "待確認若是引文或代號寫錯，改好只重交那幾件；真的看不出來就留給老師。" + step
     return _reply({"saved": saved, "scores": scores, "problems": problems, "還沒評": left}, step)
@@ -553,7 +560,8 @@ def grading_status(batch: str) -> str:
             why = "；".join(scrub(p) for p in pkg.get("problems") or []) or "讀不出內容"
             broken[why] = broken.get(why, 0) + 1
         else:
-            n["要老師決定" if decide else "評好"] += 1
+            n["評好"] += 1  # 含要老師決定的
+            n["要老師決定"] += decide
             if pkg["status"] == "needs_review":
                 for p in pkg.get("problems") or []:
                     held[scrub(p)] = held.get(scrub(p), 0) + 1
@@ -564,7 +572,7 @@ def grading_status(batch: str) -> str:
     n["沒交"] = None if missing is None else missing["not_submitted"]
     line = "評好 %d 份" % n["評好"]
     if n["要老師決定"]:
-        line += "，%d 份要你決定" % n["要老師決定"]
+        line += "，其中 %d 份要你決定" % n["要老師決定"]
     if broken:
         line += "，%d 份打不開（%s）" % (n["打不開"], "；".join("%d 份%s" % (v, k) for k, v in broken.items()))
     for key, text in (("還沒評", "%d 份還沒評"), ("待抓", "%d 份的 Canva 作品還沒抓到"), ("沒交", "%d 人沒交（名單在頁面上）")):

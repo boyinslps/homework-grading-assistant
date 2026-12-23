@@ -93,6 +93,7 @@ def test_one_sentence_flow(tmp_path, monkeypatch):
                 assert len(got["works"]) == 5 and ("規準" in got) == (got["還沒評"] == 10)
                 sent = await call("submit_judgements", batch=batch, judgements=[judge(w, rules) for w in got["works"]])
                 assert sent["saved"] == 5 and not sent["problems"] and {x["分數"] for x in sent["scores"]} == {100}
+            assert "全部評完" in sent["下一步"]
             status = await call("grading_status", batch=batch)
             assert (status["評好"], status["還沒評"], status["沒交"]) == (10, 0, 0)
             assert status["給老師的話"] == "評好 10 份。這次看：內容、字數夠。要改跟我說。"
@@ -211,3 +212,31 @@ def test_twins_and_long_criteria(tmp_path):
     assert "這次看：甲、乙、丙 等 6 項。" in out["給老師的話"]
     assert "有兩份內容幾乎一樣，請你看一下（表格裡名字旁有標示）" in out["給老師的話"]
     assert not any(x in json.dumps(out, ensure_ascii=False) for x in NAMES)
+
+
+def test_booklets_pick_slides_rubric_and_decide_counts_are_included(tmp_path, monkeypatch):
+    from assessor import mcp_server
+
+    monkeypatch.setenv("ASSESSOR_RUBRICS", str(shutil.copytree(ROOT / "rubrics", tmp_path / "shipped")))
+    b = store.create_batch("示範手冊", kind="pages")
+    codes = [w["code"] for w in api.import_items(b, [
+        {"class_name": "620", "seat": str(30 + n), "name": NAMES[n], "source": "file",
+         "answers": [{"qid": "q1", "answer": "要節約用水，刷牙時關水龍頭。"}]} for n in range(2)])]
+    assert mcp_server._generic_rubrics(b)[0]["rubric_id"] == "general"  # 沒有分頁圖
+    for code in codes:
+        pkg = store.load_package(b, code)
+        pkg["kind"] = "pages"
+        pkg["metrics"].update(page_count=3, images=3)
+        store.save_package(b, code, pkg)
+    assert mcp_server._generic_rubrics(b)[0]["rubric_id"] == "general-slides"
+    mcp_server._default_rubric(b)
+    ev = [{"quote": "節約用水"}]
+    items = [{"id": "topic", "checks": [{"id": "a", "result": "no", "evidence": ev}]},
+             {"id": "clear", "level": 4, "evidence": [{"quote": "節約用水"}]}]
+    items += [{"id": x, "level": 4, "evidence": ev} for x in ("content", "idea")]
+    items += [{"id": "layout", "checks": [{"id": c, "result": "yes", "evidence": ev} for c in "ab"]}]
+    store.submit_judgement(b, codes[0], {"items": items})
+    state = store.work_state(b, codes[0])
+    assert state["ask"] and state["total"] == 48
+    line = json.loads(mcp_server.grading_status(b))["給老師的話"]
+    assert line.startswith("評好 1 份，其中 1 份要你決定")

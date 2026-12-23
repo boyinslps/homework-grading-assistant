@@ -338,5 +338,5 @@ def plain(rubric_id: str) -> str:
         texts = [c.get("label") or c["desc"] for c in i["checks"]] if i["mode"] == "checklist" else _look(i, r["kind"])
         lines += ["   - " + t for t in texts if t != i["title"]]
     lines.append("有寫、意思對就給分。" + (
-        "最後分數換算在 %d～%d 之間；沒交或空白不給分。" % (r["scale"]["min"], r["scale"]["max"]) if "scale" in r else ""))
+        "最後分數換算在 %d～%d 之間；沒交、讀不到、完全沒內容不給分。" % (r["scale"]["min"], r["scale"]["max"]) if "scale" in r else ""))
     return "\n".join(lines)

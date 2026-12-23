@@ -398,3 +398,37 @@ def test_button_total_matches_saved_total_when_item_skipped(client, report_batch
         client.ok("/api/save", {"batch": report_batch, "code": code, "items": [
             {"id": "chk", "points": cell["decide"]["base"] + option["points"], "comment": None}]})
         assert option["final"] is not None and store.work_state(report_batch, code)["final"] == option["final"]
+
+
+@pytest.mark.parametrize("rid", ["general", "general-slides", "general-scratch"])
+def test_generic_button_total_equals_saved_total(monkeypatch, rid):
+    """決定面板每個按鈕上的總分，點下去存起來就是那個數字（每一項、每一級）。"""
+    monkeypatch.delenv("ASSESSOR_RUBRICS")
+    r = rubric.load(rid)
+    b = store.create_batch("示範", rid)
+    code = api.import_items(b, [{"class_name": "620", "seat": "30", "name": "王測明", "source": "file",
+                                 "answers": [{"qid": "q1", "answer": "要節約用水。"}]}])[0]["code"]
+    ev = [{"quote": "節約用水"}]
+    scored = [i for i in r["items"] if i["mode"] != "feedback"]
+
+    def answer(item, unsure):
+        if item["mode"] == "levels":
+            return {"id": item["id"], "level": "unsure" if unsure else 2, "evidence": ev}
+        return {"id": item["id"], "checks": [{"id": c["id"], "result": "unsure" if unsure else "yes",
+                                              "evidence": ev} for c in item["checks"]]}
+
+    seen = 0
+    for target in scored:
+        store.submit_judgement(b, code, {"items": [answer(i, i is target) for i in scored]})
+        state, package = store.work_state(b, code), store.load_package(b, code)
+        web.decide_info(r, state, package)
+        row = next(x for x in state["items"] if x["id"] == target["id"])
+        questions = row["decide"]["questions"]
+        if len(questions) != 1:  # 一次多題時頁面不預告總分
+            continue
+        for option in questions[0]["options"]:
+            api.set_teacher_score(b, code, target["id"], row["decide"]["base"] + option["points"])
+            assert store.work_state(b, code)["final"] == option["final"]
+            seen += 1
+        api.set_teacher_score(b, code, target["id"], None)
+    assert seen >= 9  # 三個分級項目，每級都驗到

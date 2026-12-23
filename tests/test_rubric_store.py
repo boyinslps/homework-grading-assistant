@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from assessor import api, rubric, rubric_store, store
+from assessor import api, rubric, rubric_store, scoring, store
 from assessor.common import ROOT, AssessorError
 
 from conftest import ANSWERS, report_item
@@ -129,7 +129,7 @@ def final(rid, content=4, idea=4, topic=True, no=()):
     items = []
     for i in r["items"]:
         if i["mode"] == "levels":
-            items.append({"id": i["id"], "level": content if i["id"] == "content" else idea, "evidence": ev})
+            items.append({"id": i["id"], "level": {"content": content, "clear": 0 if content == 0 and topic else 4}.get(i["id"], idea), "evidence": ev})
         elif i["mode"] == "checklist":
             items.append({"id": i["id"], "checks": [
                 {"id": c["id"], "evidence": ev,
@@ -147,14 +147,14 @@ def test_generic_rubrics_separate_quality(monkeypatch, rid):
                 "general-scratch": (("runs", "a"), ("play", "a"))}[rid]
     full, asks = final(rid)
     assert 96 <= full <= 100 and not asks
-    for missing in (final(rid, content=2), final(rid, content=2, idea=2)):
+    for missing in (final(rid, content=2, idea=0), final(rid, content=2, idea=2)):
         assert 90 <= missing[0] <= 95
     thin_no = (("play", "a"),) if rid == "general-scratch" else ()
     assert 83 <= final(rid, content=1, idea=0, no=thin_no)[0] <= 89
     score, asks = final(rid, content=0, idea=0, no=blank_no)
     assert 80 <= score <= 84 and asks == ["幾乎是空白的"]
     score, asks = final(rid, content=0, idea=0, topic=False, no=blank_no)
-    assert score <= 84 and "看起來離題了" in asks
+    assert score <= 85 and "看起來離題了" in asks
     assert not any(i["mode"] == "auto" for i in rubric.load(rid)["items"])
 
 
@@ -165,16 +165,16 @@ def test_ask_needs_decision_but_has_score_and_can_be_confirmed(monkeypatch):
     ev = [{"segment": "s01"}]
     store.submit_judgement(b, code, {"items": [
         {"id": "topic", "checks": [{"id": "a", "result": "no"}]}, {"id": "content", "level": 2, "evidence": ev},
-        {"id": "idea", "level": 2, "evidence": ev}, {"id": "clear", "checks": [{"id": "a", "result": "yes", "evidence": ev}]}]})
+        {"id": "idea", "level": 2, "evidence": ev}, {"id": "clear", "level": 4, "evidence": ev}]})
     st = store.work_state(b, code)
-    assert (st["label"], st["final"], [a["id"] for a in st["ask"]], st["pending"]) == ("有待確認", 90, ["topic"], ["topic"])
+    assert (st["label"], st["final"], [a["id"] for a in st["ask"]], st["pending"]) == ("有待確認", 91, ["topic"], ["topic"])
     api.confirm_work(b, code)
     st = store.work_state(b, code)
-    assert (st["label"], st["final"], st["ask"], st["pending"]) == ("已確認", 90, [], [])
+    assert (st["label"], st["final"], st["ask"], st["pending"]) == ("已確認", 91, [], [])
     api.confirm_work(b, code, False)
     api.set_teacher_score(b, code, "topic", 4)
     st = store.work_state(b, code)
-    assert st["ask"] == [] and st["final"] == 92 and st["label"] == "待老師確認"
+    assert st["ask"] == [] and st["final"] == 93 and st["label"] == "待老師確認"
 
 
 def test_revise_keeps_untouched_judgements_and_teacher_scores():
@@ -211,10 +211,26 @@ def test_layout_item_skipped_when_pages_not_rendered(monkeypatch):
     r = rubric.load("general-slides")
     pkg = {"problems": ["沒看到版面（這台電腦轉不出投影片畫面），只看文字和簡報裡的圖片"]}
     used, skipped = store.applicable(r, pkg)
-    assert skipped == {"layout"} and rubric.max_score(used) == 40 == rubric.max_score(r) - 4
+    assert skipped == {"layout", "clear"} and rubric.max_score(used) == rubric.max_score(r) - 14 == 38
     assert store.applicable(r, {"problems": []})[1] == set()
-    # 內容完整沒有圖，要高於兩句話加圖
-    two_lines = 4 + 6 + 0 + 2 + 4
-    complete = 4 + 24 + 0 + 2 + 2
-    assert rubric.final_score(r, complete) > rubric.final_score(r, two_lines)
-    assert sum(i["points"] for i in r["items"] if i["id"] == "content") * 2 >= rubric.max_score(r)
+
+
+def _final(r, content, idea, read=4, topic=4, extra=None):
+    """extra：各種類專用項目拿到幾分；沒給就是全拿（離題、空白的情況另外給 0）。"""
+    own = sum(i["points"] for i in r["items"] if i["id"] in ("layout", "runs", "play"))
+    total = topic + scoring.level_points(24, content) + scoring.level_points(10, idea) \
+        + scoring.level_points(10, read) + (own if extra is None else extra)
+    return rubric.final_score(r, total)
+
+
+@pytest.mark.parametrize("rid", ["general", "general-slides", "general-scratch"])
+def test_generic_scores_stay_spread(monkeypatch, rid):
+    monkeypatch.delenv("ASSESSOR_RUBRICS")
+    r = rubric.load(rid)
+    assert _final(r, 4, 4) == 100
+    assert 80 <= _final(r, 0, 0, 0, extra=0) <= 83                 # 只有標題
+    assert 86 <= _final(r, 1, 0, extra=4 if rid != "general" else 0) <= 89   # 一兩句、清楚
+    assert 80 <= _final(r, 0, 0, topic=0, extra=0) <= 85           # 離題但看得清楚
+    assert 87 <= _final(r, 3, 0, 0, extra=2 if rid != "general" else 0) <= 91  # 少一塊、字被蓋住
+    assert all("沒有指定主題" in rubric.load(x)["items"][0]["checks"][0]["desc"]
+               for x in ("general", "general-slides", "general-scratch"))
