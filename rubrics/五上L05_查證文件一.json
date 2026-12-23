@@ -94,5 +94,9 @@
    "mode": "feedback",
    "points": 0
   }
- ]
+ ],
+ "scale": {
+  "min": 80,
+  "max": 100
+ }
 }
