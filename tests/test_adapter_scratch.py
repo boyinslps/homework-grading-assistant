@@ -343,11 +343,44 @@ def test_svg_viewbox_offset(tmp_path):
     assert {im.getpixel(p) for p in ((2, 2), (957, 717), (2, 717), (957, 2))} == {(0x12, 0x34, 0x56)}
 
 
+def test_rows_match_text(tmp_path):
+    for name in ("animation", "ox_game", "clones"):
+        for s in run(tmp_path / name, SAMPLES[name](tmp_path / (name + ".sb3"))).sections:
+            if s.rows:
+                assert [r["text"] for r in s.rows] == [x.strip() for x in s.text.split("\n")]
+    c = run(tmp_path, animation(tmp_path / "a.sb3"))
+    main, loose = c.sections[1], c.sections[2]
+    assert [(r["group"], r["indent"]) for r in main.rows][:5] == [("", 0), ("events", 0), ("motion", 0), ("control", 0), ("motion", 1)]
+    assert not main.inactive and loose.inactive
+
+
+def test_rows_in_package(tmp_path, monkeypatch):
+    from assessor import api, ingest, mcp_server, store
+    from assessor.adapters import _build
+    path = make_sb3(tmp_path / "n.sb3", [{"name": "貓", "scripts": [
+        [FLAG, B("looks_say", MESSAGE="我是王虛構")]]}])
+    batch = api.create_batch("虛構班", "t-report")
+    pkg = _build.build(batch, "W-AAAAA2", [path], names=["王虛構"])
+    got = _build.rows(pkg)["s02"]["rows"]
+    assert got[2] == {"indent": 0, "group": "looks", "text": "說出 「我是〔姓名〕」"}
+    assert len(got) == len(pkg["text"][1]["text"].split("\n")) and "王虛構" not in json.dumps(pkg, ensure_ascii=False)
+    assert "indent" not in json.dumps(mcp_server._work_entry("W-AAAAA2", pkg), ensure_ascii=False)
+    # 建立時沒有名單、之後才遮：版面的文字跟著 text 一起遮好
+    _build.build(batch, "W-AAAAA3", [path], names=None)
+    ingest.redact_frames(batch, "W-AAAAA3", ["王虛構"])
+    later = _build.rows(store.load_package(batch, "W-AAAAA3"))
+    assert "王虛構" not in json.dumps(later, ensure_ascii=False) and later["s02"]["rows"][2]["group"] == "looks"
+    # 舊作品包沒有 rows
+    pkg.pop("rows")
+    assert _build.rows(pkg) == {}
+
+
 def test_long_script_is_split(tmp_path):
     path = make_sb3(tmp_path / "long.sb3", [{"name": "長", "scripts": [
         [FLAG] + [B("looks_say", MESSAGE="第%d句很長很長很長很長很長很長很長很長很長很長" % i) for i in range(150)]]}])
     c = run(tmp_path, path)
     assert all(len(s.text) <= 2000 for s in c.sections) and "第149句" in text_of(c)
+    assert all(len(s.rows) == len(s.text.split("\n")) for s in c.sections if s.rows)
 
 
 def test_fetch_link(tmp_path):

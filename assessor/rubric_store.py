@@ -114,11 +114,16 @@ def _simple_items(items, kind: str) -> tuple[list[dict], list[str]]:
                         "rule": _auto_rule(it["auto"], kind)})
         elif it.get("levels"):
             out.append({"id": item_id, "title": title, "mode": "levels", "points": pts,
-                        "levels": {str(k): str(v) for k, v in dict(it["levels"]).items()}})
+                        "levels": {str(k): str(v) for k, v in dict(it["levels"]).items()},
+                        **({"ask": {str(k): v for k, v in it["ask"].items()}} if isinstance(it.get("ask"), dict) else {})})
         elif pts == 0:
             out.append({"id": item_id, "title": title, "mode": "feedback", "points": 0})
         else:
-            out.append(_checklist(item_id, title, pts, look or [title]))
+            made = _checklist(item_id, title, pts, look or [title])
+            if it.get("ask"):
+                for c in made["checks"]:
+                    c["ask"] = it["ask"]
+            out.append(made)
     if not any(i["points"] for i in out):
         raise AssessorError("至少要有一項有配分")
     if not any(i["mode"] == "feedback" for i in out):
@@ -150,7 +155,7 @@ def draft(title, kind, items, context="", match=None, scale=True) -> dict:
     if "從寬" not in context:
         context = (context + "\n" + LENIENT).strip()
     r = {"id": _new_id("u-"), "title": title, "version": 1, "kind": kind, "status": "draft", "draft": True,
-         "match": _strings(match) or [title], "context": context, "items": rows}
+         "match": [title] if match is None else _strings(match), "context": context, "items": rows}
     if scale:
         r["scale"] = dict(SCALE)
     write_json(rubrics_dir() / (r["id"] + ".json"), rubric.validate(r))
@@ -177,7 +182,7 @@ def _look(item, kind="any") -> list[str]:
     if item["mode"] == "checklist":
         return [c["desc"] for c in item["checks"]]
     if item["mode"] == "levels":
-        return ["%s 級：%s" % (k, item["levels"][k]) for k in "43210"]
+        return ["%s 級：%s" % (k, item["levels"][k]) for k in "43210" if k in item["levels"]]
     if item["mode"] == "auto":
         rule = item["rule"]
         yes_no = {True: "是", False: "否"}
@@ -250,6 +255,62 @@ def update(rubric_id: str, changes: dict) -> dict:
         new["version"] = r["version"] + 1
     write_json(path, rubric.validate(new))
     return {"id": rubric_id, "changed": changed}
+
+
+def revise(base_id: str, remove=None, add=None, title=None, match=(), context=None, in_place=False) -> dict:
+    """只說差別：拿掉 remove（名稱或 id）、加上 add；沒動到的項目原封不動。
+    in_place=False 另存一份，不動原本的。新項目沒給配分就沿用被換掉那項的。回傳 {"id","problems"}。"""
+    r, path = _found(base_id)
+    items = list(r["items"])
+    add = [dict(x) for x in add or [] if isinstance(x, dict)]
+    scored = [i for i in items if i["mode"] != "feedback"]
+    gone = []
+    for want in _strings(remove):
+        hit = [i for i in scored if want in (i["id"], i["title"])] \
+            or [i for i in scored if want in i["title"] or i["title"] in want]
+        if len(hit) != 1:
+            raise AssessorError("分不出要拿掉哪一項。現在有：" + "、".join(i["title"] for i in scored))
+        if hit[0] not in gone:
+            gone.append(hit[0])
+    names = [str(x.get("name") or x.get("title") or "").strip() for x in add]
+    gone += [i for i in scored if i["title"] in names and i not in gone]  # 同名＝改那一項
+    spare, made = list(gone), []
+    for spec, name in zip(add, names):
+        old = next((i for i in spare if i["title"] == name), spare[0] if spare else None)
+        if old:
+            spare.remove(old)
+        if spec.get("points") in (None, ""):
+            spec["points"] = old["points"] if old else 10
+        if not (spec.get("auto") or spec.get("levels")) and _points(spec["points"]):
+            spec["points"] = max(_points(spec["points"]), len(_strings(spec.get("look"))))
+        new = _simple_items([spec], r["kind"]) if _points(spec["points"]) else None
+        if not new:
+            raise AssessorError("新加的項目要有配分")
+        made.append((old, new[0][0]))
+    for old, new in made:
+        items.insert(items.index(old) if old else next(
+            (n for n, i in enumerate(items) if i["mode"] == "feedback"), len(items)), new)
+    items = [i for i in items if i not in gone]
+    if not any(i["points"] for i in items):
+        raise AssessorError("至少要有一項有配分")
+    new = dict(r, items=items, title=str(title or r["title"]).strip(), match=_strings(match),
+               status="draft", draft=True, version=r["version"] + 1 if in_place else 1)
+    new.pop("hash_draft", None)
+    if context:
+        new["context"] = str(context).strip()
+    if not in_place:
+        new.pop("assignment_ids", None)
+        new["id"] = _new_id("u-")
+        path = rubrics_dir() / (new["id"] + ".json")
+    write_json(path, rubric.validate(new))
+    return {"id": new["id"], "problems": []}
+
+
+def forget_match(title: str, keep: str) -> None:
+    """同名作業只自動套最新指定的那份。只動自己擬的（u- 開頭）。"""
+    for rid, (r, path) in rubric.available().items():
+        if rid != keep and rid.startswith("u-") and title in r.get("match", []):
+            write_json(path, dict(r, match=[m for m in r["match"] if m != title]))
 
 
 def assign(batch: str, rubric_id: str) -> dict:

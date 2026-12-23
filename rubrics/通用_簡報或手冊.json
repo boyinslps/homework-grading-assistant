@@ -1,50 +1,64 @@
 {
  "id": "general-slides",
  "title": "通用：簡報或手冊",
- "version": 1,
+ "version": 3,
  "kind": "pages",
  "status": "approved",
  "draft": false,
- "context": "國小學生做的簡報或手冊。沒有整頁畫面圖時，版面項目答 unsure。給分從寬：學生有寫、意思對就給分，錯字、句子不完整、排版不漂亮不扣分。看不清楚或沒讀到的答 unsure，交給老師。",
+ "context": "國小學生的簡報或手冊。標準從寬：有寫、意思對就給，錯字和句子不完整不扣分。和主題無關的內容不算內容：整份離題時，「內容多寡」和「想法」選最低。只有標題、幾乎沒做時，「內容多寡」選 0。看不清楚或沒讀到的答 unsure。",
  "items": [
-  {
-   "id": "pages",
-   "title": "至少 3 頁",
-   "mode": "auto",
-   "points": 2,
-   "rule": {
-    "metric": "page_count",
-    "min": 3
-   }
-  },
   {
    "id": "topic",
    "title": "扣住主題",
    "mode": "checklist",
-   "points": 6,
+   "points": 4,
    "checks": [
     {
      "id": "a",
-     "desc": "封面或標題看得出主題，內容和主題有關",
-     "points": 6
+     "desc": "作品和這次作業的主題有關（沒有指定主題時，看得出在做什麼就算有）",
+     "points": 4,
+     "label": "和主題有關",
+     "ask": "看起來離題了"
     }
    ]
   },
   {
    "id": "content",
-   "title": "內容",
+   "title": "內容多寡",
+   "mode": "levels",
+   "points": 24,
+   "levels": {
+    "4": "具體完整：該有的部分大多有，有具體的事情、資料或做法",
+    "2": "大致有：有幾點內容，但缺一塊或很簡略",
+    "1": "只有一兩句，或只做了一點點",
+    "0": "幾乎空白：只有標題、名字或空範本"
+   },
+   "ask": {
+    "0": "幾乎是空白的"
+   }
+  },
+  {
+   "id": "idea",
+   "title": "自己的想法或做法",
+   "mode": "levels",
+   "points": 10,
+   "levels": {
+    "4": "看得出自己的想法、理由或做法",
+    "2": "有一點",
+    "0": "看不出來"
+   }
+  },
+  {
+   "id": "clear",
+   "title": "看得懂",
    "mode": "checklist",
-   "points": 8,
+   "points": 2,
    "checks": [
     {
      "id": "a",
-     "desc": "有好幾頁實際內容，不是空白範本",
-     "points": 4
-    },
-    {
-     "id": "b",
-     "desc": "文字說出具體的資料或想法",
-     "points": 4
+     "desc": "版面、字或程式不影響理解；錯字不算",
+     "points": 2,
+     "label": "看得懂"
     }
    ]
   },
@@ -52,23 +66,26 @@
    "id": "layout",
    "title": "版面",
    "mode": "checklist",
-   "points": 6,
+   "points": 4,
    "checks": [
     {
      "id": "a",
-     "desc": "文字看得清楚，沒有嚴重重疊或超出頁面",
-     "points": 3
+     "desc": "字沒有和圖片重疊、沒有超出頁面（幾乎空白的簡報答 no）",
+     "points": 2,
+     "label": "字和圖沒有疊在一起"
     },
     {
      "id": "b",
-     "desc": "圖片和內容有關，大小位置不影響閱讀",
-     "points": 3
+     "desc": "有放和內容有關的圖片（幾乎空白的簡報答 no）",
+     "points": 2,
+     "label": "圖片和內容有關"
     }
-   ]
+   ],
+   "needs": "layout"
   },
   {
    "id": "advice",
-   "title": "回饋",
+   "title": "給學生的話",
    "mode": "feedback",
    "points": 0
   }

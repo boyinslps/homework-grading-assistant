@@ -4,13 +4,26 @@ import shutil
 
 from PIL import Image as Pil
 
-from . import Adapter, Content, Image, LinkRule, Section
+from . import Adapter, Content, Image, LinkRule, Section, broken_file, locked_office_file
 from . import _office
 
 MAX_PAGE_IMAGES = 30
 LONG_SIDE = 1280
 MIN_IMAGE = 80        # 比這個小的內嵌圖多半是項目符號、裝飾
 NO_LAYOUT = "沒看到版面（這台電腦轉不出整頁畫面），只看文字和文件裡的圖片"
+
+
+def _count(content: Content, n: int):
+    """學生放進去的圖片數（不是整頁畫面）。"""
+    content.metrics["images"] = content.metrics.get("images", 0) + n
+
+
+def big_enough(blob: bytes) -> bool:
+    try:
+        with Pil.open(io.BytesIO(blob)) as im:
+            return min(im.size) >= MIN_IMAGE
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def embedded(blob: bytes, page, content: Content):
@@ -36,6 +49,8 @@ def docx_text(path, content: Content, with_images: bool):
         if el.tag == qn("a:blip"):
             rid = el.get(qn("r:embed"))
             part = document.part.related_parts.get(rid)
+            if part is not None and big_enough(part.blob):
+                _count(content, 1)
             if with_images and part is not None and rid not in seen:
                 seen.add(rid)
                 embedded(part.blob, None, content)
@@ -45,6 +60,20 @@ def docx_text(path, content: Content, with_images: bool):
                        if next(t.iterancestors(qn("w:p"))) is el).strip()
         if text:
             content.sections.append(Section(text=text))
+
+
+def _pdf_pictures(page) -> int:
+    """頁面裡的圖片物件數；蓋滿整頁的是底圖或掃描頁，不算。"""
+    import pypdfium2.raw as raw
+
+    width, height = page.get_size()
+    n = 0
+    for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]):
+        left, bottom, right, top = obj.get_bounds() if hasattr(obj, "get_bounds") else obj.get_pos()
+        w, h = right - left, top - bottom
+        if w * h < 0.95 * width * height and min(w, h) >= 36:
+            n += 1
+    return n
 
 
 def render_pdf(path, ctx, content: Content, offset: int, with_text: bool) -> int:
@@ -58,6 +87,7 @@ def render_pdf(path, ctx, content: Content, offset: int, with_text: bool) -> int
             number = offset + i + 1
             page = pdf[i]
             if with_text:
+                _count(content, _pdf_pictures(page))
                 chunk = ""
                 for line in page.get_textpage().get_text_bounded().splitlines():
                     line = line.strip()
@@ -97,7 +127,7 @@ def _word_file(path, ctx, content: Content, offset: int, index: int) -> int:
     if text_source.is_file():
         docx_text(text_source, content, with_images=pdf is None)
     elif ext == ".doc" and pdf is None:
-        content.problems.append("有 .doc 檔讀不了，請另存成 docx 或 PDF")
+        content.problems.append(".doc 這裡打不開，請學生另存成 docx 或 PDF")
         return 0
     if pdf is None:
         content.problems.append(NO_LAYOUT)
@@ -114,9 +144,11 @@ def read(paths, ctx) -> Content:
                 pages += render_pdf(path, ctx, content, pages, with_text=True)
             else:
                 pages += _word_file(path, ctx, content, pages, i)
-        except Exception:  # noqa: BLE001  原始訊息含路徑
-            content.problems.append("有一個 %s 檔打不開（可能損壞或有密碼）" % ext)
+        except Exception as e:  # noqa: BLE001  原始訊息含路徑
+            password = "password" in str(e).lower() or (ext == ".docx" and locked_office_file(path))
+            content.problems.append(broken_file(ext, password))
     content.metrics["page_count"] = pages or None
+    content.metrics.setdefault("images", 0)
     content.problems = list(dict.fromkeys(content.problems))
     return content
 
@@ -127,5 +159,5 @@ ADAPTER = Adapter(
                     formats=("pdf", "pptx", "png")),
            LinkRule(host="docs.google.com", pattern=r"/document/(?:u/\d+/)?d/([A-Za-z0-9_-]{10,})", platform="google"),
            LinkRule(host="drive.google.com", pattern=r"/file/(?:u/\d+/)?d/([A-Za-z0-9_-]{10,})", platform="google")),
-    metrics={"page_count": "頁數"},
+    metrics={"page_count": "頁數", "images": "圖片數"},
     guide="段落是文件文字（PDF 有頁碼）；圖片是整頁畫面或文件裡的插圖。掃描檔沒有文字段落，請看圖。")

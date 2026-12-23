@@ -69,6 +69,11 @@ def check_evidence(evidence, package) -> str | None:
     return None
 
 
+def ask_text(value, title: str) -> str:
+    """規準標了 ask 的項目選到時，給老師看的一句話。"""
+    return value if isinstance(value, str) else "「%s」請看一下" % title
+
+
 def level_points(points: int, level: int) -> int:
     """等級項目的得分：配分 × 等級 ÷ 4，四捨五入、0.5 進位。正式計分與頁面預估共用。"""
     return (points * level * 2 + 4) // 8
@@ -160,6 +165,8 @@ def score(rubric: dict, package: dict, judgement: dict) -> dict:
                 if why:
                     row["status"] = PENDING
                     row["notes"].append("%s：%s" % (c["id"], why))
+                if result == "no" and c.get("ask"):
+                    row["ask"] = ask_text(c["ask"], it["title"])
                 row["checks"].append({"id": c["id"], "desc": c["desc"], "max": c["points"], "points": pts,
                                       "result": result if result in ("yes", "no", "unsure") else None,
                                       "problem": why, "evidence": a.get("evidence"),
@@ -169,7 +176,7 @@ def score(rubric: dict, package: dict, judgement: dict) -> dict:
             if isinstance(level, str) and level in "01234" and level:
                 level = int(level)
             if isinstance(level, int) and not isinstance(level, bool) and 0 <= level <= 4:
-                why = check_evidence(j.get("evidence"), package)
+                why = check_evidence(j.get("evidence"), package) if str(level) in it["levels"] else "沒有這一級"
             else:
                 why = "不確定" if level == "unsure" else "沒有作答"
             row.update(level=level, evidence=j.get("evidence"))
@@ -177,6 +184,8 @@ def score(rubric: dict, package: dict, judgement: dict) -> dict:
                 row.update(points=None, status=PENDING, notes=[why])
             else:
                 row["points"] = level_points(it["points"], level)
+                if (it.get("ask") or {}).get(str(level)):
+                    row["ask"] = ask_text(it["ask"][str(level)], it["title"])
         if answered == "unread":
             row["status"] = PENDING
             row["notes"].append("這一題有圖片或內容沒讀到")

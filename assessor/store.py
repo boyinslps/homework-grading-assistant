@@ -95,6 +95,21 @@ def gradable(package: dict) -> str | None:
     return None if status == "ready" else "作品狀態不明"
 
 
+def not_applicable(item: dict, package: dict) -> bool:
+    """看版面的項目，遇到轉不出畫面的作品就不計分（不是學生的問題）。"""
+    return (item.get("needs") == "layout" or "版面" in item["title"]) and item["mode"] != "feedback" \
+        and any("沒看到版面" in str(p) for p in package.get("problems") or [])
+
+
+def applicable(r: dict, package: dict, scored_by_teacher=()) -> tuple[dict, set]:
+    """(只剩這件作品適用項目的規準, 不適用的項目 id)。老師自己給了分就照算。"""
+    out = {i["id"] for i in r["items"] if not_applicable(i, package) and i["id"] not in scored_by_teacher}
+    kept = [i for i in r["items"] if i["id"] not in out]
+    if not any(i["points"] for i in kept):
+        return r, set()
+    return dict(r, items=kept), out
+
+
 def submit_judgement(batch: str, code: str, judgement: dict) -> dict:
     r = batch_rubric(batch)
     if not r["items"]:
@@ -109,13 +124,56 @@ def submit_judgement(batch: str, code: str, judgement: dict) -> dict:
         # 老師先給總分、機器人還沒評過的作品，仍讓機器人評（之後要比較）
         if now_state["confirmed"] and not (now_state["teacher_total"] is not None and not now_state["judged"]):
             raise AssessorError("老師已確認這件作品，不接受重評")
-        result = scoring.score(r, package, judgement)
         doc = read_json(d / "judgement.json", {"history": []})
+        if doc["history"]:
+            judgement = _carry(r, package, doc["history"][-1], judgement, now_state["redo"])
+        used, skipped = applicable(r, package)
+        result = scoring.score(used, package, judgement)
+        for it in r["items"]:
+            if it["id"] in skipped:
+                result["items"].append({"id": it["id"], "title": it["title"], "mode": it["mode"], "points": 0,
+                                        "max": 0, "status": scoring.DONE, "comment": "",
+                                        "notes": ["沒看到版面，不計分"]})
         entry = {"no": len(doc["history"]) + 1, "at": now(), "rubric_hash": rubrics.digest(r),
-                 "content_hash": content_hash(package), "raw": judgement, "result": result}
+                 "content_hash": content_hash(package), "base_hash": rubrics.base_digest(r),
+                 "item_hashes": {i["id"]: rubrics.item_digest(i) for i in r["items"]},
+                 "raw": judgement, "result": result}
         doc["history"].append(entry)
         write_json(d / "judgement.json", doc)
     return result
+
+
+def _redo(r: dict, chash: str, cur: dict | None) -> list[str]:
+    """上次判斷之後，哪些項目要重新判斷。"""
+    if not cur:
+        return []
+    scored = [i for i in r["items"] if i["mode"] != "feedback"]
+    every = [i["id"] for i in scored]
+    if cur["content_hash"] != chash:
+        return every
+    if "item_hashes" not in cur:  # 舊紀錄只有整份的指紋
+        return every if cur["rubric_hash"] != rubrics.digest(r) else []
+    if cur["base_hash"] != rubrics.base_digest(r):
+        return every
+    return [i["id"] for i in scored if cur["item_hashes"].get(i["id"]) != rubrics.item_digest(i)]
+
+
+def _carry(r: dict, package: dict, prev: dict, judgement, redo: list[str]):
+    """沒變的項目沿用上次的判斷。補評時以舊的為準；單純重交只補沒交的。"""
+    if "item_hashes" not in prev or prev["content_hash"] != content_hash(package) \
+            or not isinstance(judgement, dict) or not isinstance(prev.get("raw"), dict):
+        return judgement
+    keep = {i["id"] for i in r["items"] if i["id"] not in redo
+            and prev["item_hashes"].get(i["id"]) == rubrics.item_digest(i)}
+    old = {str(x.get("id")): x for x in prev["raw"].get("items") or [] if isinstance(x, dict)}
+    new = {str(x.get("id")): x for x in judgement.get("items") or [] if isinstance(x, dict)}
+    for item_id in keep & set(old):
+        if redo or item_id not in new:
+            new[item_id] = old[item_id]
+    fb = {k: v for k, v in (judgement.get("feedback") or {}).items() if v} \
+        if isinstance(judgement.get("feedback"), dict) else {}
+    before = prev["raw"].get("feedback") if isinstance(prev["raw"].get("feedback"), dict) else {}
+    return dict(judgement, items=list(new.values()), feedback={**before, **fb})
 
 
 def judgement_history(batch: str, code: str) -> list[dict]:
@@ -133,16 +191,18 @@ def _state(d, package, r) -> dict:
     cur = history[-1] if history else None
     teacher = _teacher(d)
     chash, rhash = content_hash(package), rubrics.digest(r)
-    stale = bool(cur) and (cur["content_hash"] != chash or cur["rubric_hash"] != rhash)
+    used, skipped = applicable(r, package, {k for k, v in teacher["scores"].items() if v.get("points") is not None})
+    redo = [i for i in _redo(r, chash, cur) if i not in skipped]
+    stale = bool(redo)
     machine = {i["id"]: i for i in cur["result"]["items"]} if cur else {}
-    items, pending = [], []
+    items, pending, asks = [], [], []
     for it in r["items"]:
         row = dict(machine.get(it["id"]) or {"id": it["id"], "points": 0 if it["mode"] == "feedback" else None,
                                               "status": scoring.DONE if it["mode"] == "feedback" else scoring.PENDING,
                                               "comment": "", "notes": []})
         row.update(title=it["title"], mode=it["mode"], max=it["points"], source="agent" if it["id"] in machine else None,
                    comment_source="agent" if it["id"] in machine else None)
-        if stale and it["mode"] != "feedback":
+        if it["id"] in redo:
             row["status"] = scoring.PENDING
         over = teacher["scores"].get(it["id"])
         if over:
@@ -154,6 +214,16 @@ def _state(d, package, r) -> dict:
         if row.get("checks"):  # 給老師看的短句用目前規準的
             labels = {c["id"]: c["label"] for c in it.get("checks") or [] if c.get("label")}
             row["checks"] = [dict(c, label=labels[c["id"]]) if c["id"] in labels else c for c in row["checks"]]
+        # 選到標了 ask 的等級：分數照算，但列給老師決定；老師改過分或需重評就不再問
+        if it["id"] in skipped:
+            for k in ("checks", "level", "ask", "evidence"):
+                row.pop(k, None)
+            row.update(points=0, max=0, status=scoring.DONE, notes=["沒看到版面，不計分"])
+        if row.get("ask") and (it["id"] in redo or (over and over.get("points") is not None)):
+            del row["ask"]
+        if row.get("ask") and row["status"] == scoring.DONE:
+            asks.append(it["id"])
+            row.update(status=scoring.PENDING, notes=list(row["notes"]) + ["要你決定：" + row["ask"]])
         if row["status"] == scoring.PENDING:
             pending.append(it["id"])
         items.append(row)
@@ -168,6 +238,12 @@ def _state(d, package, r) -> dict:
     c = teacher.get("confirmed")
     confirmed = bool(c) and c["content_hash"] == chash and c["rubric_hash"] == rhash \
         and c["judgement_no"] == (cur["no"] if cur else 0)
+    blocked = [p for p in pending if p not in asks]  # 擋住分數與確認的只有真的沒定案的
+    if confirmed:
+        for row in items:
+            if row["id"] in asks:
+                row["status"] = scoring.DONE
+        pending, asks = blocked, []
     if overall and not confirmed:
         label = "需重評" if overall["content_hash"] != chash else "待老師確認"
     elif package.get("status") == "unreadable" and not teacher["scores"] and not overall:
@@ -182,17 +258,18 @@ def _state(d, package, r) -> dict:
         label = "有待確認" if pending else "待老師確認"
     total = sum(i["points"] or 0 for i in items)
     # 換算分：分數還不能定的情況一律不給
-    scorable = (cur or teacher["scores"]) and not pending and label != "需重評" and package.get("status") != "unreadable"
-    final = overall["score"] if overall else rubrics.final_score(r, total) if scorable else None
-    robot_final = rubrics.final_score(r, min(robot["total"], rubrics.max_score(r))) if robot else None
+    scorable = (cur or teacher["scores"]) and not blocked and label != "需重評" and package.get("status") != "unreadable"
+    final = overall["score"] if overall else rubrics.final_score(used, total) if scorable else None
+    robot_final = rubrics.final_score(used, min(robot["total"], rubrics.max_score(used))) if robot else None
     return {"items": items, "pending": pending, "total": total,
+            "ask": [{"id": i["id"], "title": i["title"], "question": i["ask"]} for i in items if i["id"] in asks],
             "teacher_total": overall["score"] if overall else None,
             "teacher_reason": overall["reason"] if overall else "",
             "teacher_blind": overall["blind"] if overall else None,
             "robot_total": robot["total"] if robot else None, "robot_final": robot_final,
             "robot_pending": len(robot["pending"]) if robot else 0,
             "final": final, "final_max": rubrics.final_max(r),
-            "scale": r.get("scale"), "max": rubrics.max_score(r), "praise": pick("praise"), "suggestion": pick("suggestion"),
+            "scale": r.get("scale"), "max": rubrics.max_score(used), "redo": redo, "skipped": sorted(skipped), "praise": pick("praise"), "suggestion": pick("suggestion"),
             "stale": stale, "judged": bool(cur), "confirmed": confirmed, "label": label,
             "judgement_no": cur["no"] if cur else 0}
 
@@ -271,9 +348,11 @@ def confirm_work(batch: str, code: str, confirmed: bool = True, expected_no: int
                 raise AssessorError("內容剛剛有更新，請重新看過再確認")
             if not r["items"] and state["teacher_total"] is None:
                 raise AssessorError("這份作業還沒有評分標準，請先給分或指定標準")
-            if state["pending"] and state["teacher_total"] is None:
+            asked = {a["id"] for a in state["ask"]}
+            if set(state["pending"]) - asked and state["teacher_total"] is None:
                 raise AssessorError("還有待確認的項目：%s（先改分或重評）"
-                                    % "、".join(i["title"] for i in state["items"] if i["id"] in state["pending"]))
+                                    % "、".join(i["title"] for i in state["items"]
+                                                if i["id"] in state["pending"] and i["id"] not in asked))
             t["confirmed"] = {"at": now(), "content_hash": content_hash(package), "rubric_hash": rubrics.digest(r),
                               "judgement_no": state["judgement_no"]}
         else:

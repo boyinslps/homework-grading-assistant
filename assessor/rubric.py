@@ -59,8 +59,11 @@ def validate(r: dict) -> dict:
             if any("label" in c and not (isinstance(c["label"], str) and c["label"].strip()) for c in checks):
                 _bad("項目 %s 的 label 要是文字" % it["id"])
         elif mode == "levels":
-            if set((it.get("levels") or {}).keys()) != {"0", "1", "2", "3", "4"}:
-                _bad("項目 %s 的 levels 要有 0 到 4" % it["id"])
+            levels = set((it.get("levels") or {}).keys())
+            if not (levels <= {"0", "1", "2", "3", "4"} and "4" in levels and len(levels) >= 2):
+                _bad("項目 %s 的 levels 只能是 0 到 4，且要有 4（滿分）和至少另一級" % it["id"])
+            if "ask" in it and not (isinstance(it["ask"], dict) and set(it["ask"]) <= levels):
+                _bad("項目 %s 的 ask 要是 {等級: 問句或 true}" % it["id"])
         elif pts != 0:
             _bad("feedback 項目的 points 必須是 0")
     return r
@@ -78,6 +81,22 @@ def digest(r: dict) -> str:
     r = dict(r, items=[dict(i, checks=[{k: v for k, v in c.items() if k != "label"} for c in i["checks"]])
                        if "checks" in i else i for i in r["items"]])
     return hashlib.sha256(json.dumps(r, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _sha(obj) -> str:
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def item_digest(item: dict) -> str:
+    """單一項目的指紋：沒變的項目保留原判斷。label 不算。"""
+    if "checks" in item:
+        item = dict(item, checks=[{k: v for k, v in c.items() if k != "label"} for c in item["checks"]])
+    return _sha(item)
+
+
+def base_digest(r: dict) -> str:
+    """整份共用的判斷依據；變了就全部重評。"""
+    return _sha([r.get("context", ""), r.get("reference")])
 
 
 def max_score(r: dict) -> int:

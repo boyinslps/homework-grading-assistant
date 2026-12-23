@@ -214,6 +214,20 @@ LOOPS = {"control_repeat", "control_forever", "control_repeat_until", "control_w
 CONDITIONS = {"control_if", "control_if_else", "control_repeat_until", "control_wait_until", "control_while"}
 CLONES = {"control_create_clone_of", "control_start_as_clone", "control_delete_this_clone"}
 
+# 積木類別（頁面配色用），依代碼開頭分
+GROUPS = {"event": "events", "motion": "motion", "looks": "looks", "sound": "sound", "control": "control",
+          "sensing": "sensing", "operator": "operators", "data": "variables", "procedures": "custom",
+          "argument": "custom"}
+
+
+def _group(op: str) -> str:
+    return GROUPS.get(str(op).split("_")[0], "other")
+
+
+def _row(line: str, group: str) -> dict:
+    return {"indent": (len(line) - len(line.lstrip(" "))) // 4, "group": group, "text": line.strip()}
+
+
 KEYS = {"space": "空白", "left arrow": "向左", "right arrow": "向右", "up arrow": "向上", "down arrow": "向下",
         "any": "任何", "SPACE": "空白", "LEFT": "向左", "RIGHT": "向右", "UP": "向上", "DOWN": "向下"}
 TARGETS = {"_mouse_": "鼠標", "_random_": "隨機", "_edge_": "邊緣", "_myself_": "自己", "_stage_": "舞台"}
@@ -262,6 +276,7 @@ class Target:
         self.used = []        # 轉譯時走到的積木 opcode
         self.variables = set()
         self.seen = set()     # 防循環
+        self.groups = []      # 和敘述逐行對應的積木類別
         self.unknown = set()
         self.comments = {}
         for c in (data.get("comments") or {}).values():
@@ -390,6 +405,7 @@ class Target:
             block = self.blocks[block_id]
             if block_id in self.seen or depth > MAX_DEPTH or not isinstance(block, dict):
                 out.append(pad + "（積木太深，後面略過）")
+                self.groups.append("")
                 return
             self.seen.add(block_id)
             line = self._line(block, depth)
@@ -398,6 +414,7 @@ class Target:
             if block_id in self.comments:
                 line += "　// 註解：" + self.comments[block_id]
             out.append(pad + line)
+            self.groups.append(_group(block.get("opcode")))
             inputs = block.get("inputs") or {}
             op = block.get("opcode")
             c_block = op in LOOPS or op in ("control_if", "control_if_else", "control_all_at_once") \
@@ -407,13 +424,16 @@ class Target:
                     if op != "control_if_else" and key not in inputs:
                         continue
                     out.append(pad + "否則")
+                    self.groups.append(_group(op))
                 raw = inputs.get(key)
                 if raw and isinstance(raw[1], str):
                     self.stack(raw[1], indent + 1, out, depth + 1)
                 elif c_block:
                     out.append(pad + "    （裡面是空的）")
+                    self.groups.append("")
             if c_block:
                 out.append(pad + "結束")
+                self.groups.append(_group(op))
             block_id = block.get("next")
 
     def top_blocks(self):
@@ -438,7 +458,7 @@ def _is_hat(op: str) -> bool:
 
 
 def _scripts(t: Target):
-    """回傳 [(狀態, 文字, opcodes, 用到的變數)]；狀態 run | define | empty | dead。"""
+    """回傳 [(狀態, 文字, 逐行版面, opcodes, 用到的變數)]；狀態 run | define | empty | dead。"""
     tops = t.top_blocks()
     # 自訂積木有沒有被呼叫：只算從事件出發走得到的呼叫
     defs, reachable = {}, set()
@@ -477,9 +497,10 @@ def _scripts(t: Target):
     out = []
     for bid, b in tops:
         t.used, t.variables, t.seen = [], set(), set()
-        lines = []
+        lines, t.groups = [], []
         if isinstance(b, list):  # 單獨放在畫面上的變數／清單積木
             lines.append(t._primitive(b))
+            t.groups.append("variables")
             state = "dead"
         else:
             op = str(b.get("opcode"))
@@ -490,7 +511,8 @@ def _scripts(t: Target):
                 state = "define" if _clean(t._prototype(b).get("proccode", "")) in reachable else "dead_define"
             else:
                 state = "dead"
-        out.append((state, "\n".join(lines), list(t.used), set(t.variables)))
+        out.append((state, "\n".join(lines), [_row(x, g) for x, g in zip(lines, t.groups)],
+                    list(t.used), set(t.variables)))
     return out
 
 
@@ -758,7 +780,11 @@ def _read_one(path: Path, out: Path, index: int, many: bool, deadline: float):
             overview.append("\n".join(info))
             counter = 0
             loose = []
-            for state, text, ops, used_vars in scripts:
+            def script(title, text, rows, inactive=False):
+                return Section(at=label + t.name, text="【%s】\n%s" % (title, text),
+                               rows=[_row("【%s】" % title, "")] + rows, inactive=inactive)
+
+            for state, text, rows, ops, used_vars in scripts:
                 ops_real = [o for o in ops if not o.startswith("argument_")]
                 if state in ("run", "define"):
                     counter += 1
@@ -774,13 +800,13 @@ def _read_one(path: Path, out: Path, index: int, many: bool, deadline: float):
                             m["events"] += 1
                             events.add(o)
                     broadcasts |= set(re.findall(r"(?:廣播訊息|當收到訊息) \[(.*?)\]", text))
-                    sections.append(Section(at=label + t.name, text="【%s】\n%s" % (title, text)))
+                    sections.append(script(title, text, rows))
                 elif state == "empty":
-                    sections.append(Section(at=label + t.name, text="【%s】\n%s" % (STATE_TITLE[state], text)))
+                    sections.append(script(STATE_TITLE[state], text, rows))
                 else:
                     m["unattached"] += len(ops_real)
-                    loose.append("【%s】\n%s" % (STATE_TITLE[state], text))
-            sections += [Section(at=label + t.name, text=x) for x in loose]
+                    loose.append(script(STATE_TITLE[state], text, rows, inactive=True))
+            sections += loose
             unknown |= t.unknown
         sections.insert(0, Section(at=label + "專案內容", text="\n\n".join(overview)))
         m["variables"] = len(variables)
@@ -800,15 +826,18 @@ def _split(section):
     """太長的程式段在行與行之間切開（共用程式每段最多 2000 字，超過會被截掉）。"""
     if len(section.text) <= CHUNK:
         return [section]
+    lines = section.text.split("\n")
+    rows = section.rows if section.rows and len(section.rows) == len(lines) else [None] * len(lines)
     out, buf, size = [], [], 0
-    for line in section.text.split("\n"):
+    for line, row in zip(lines, rows):
         if buf and size + len(line) > CHUNK:
             out.append(buf)
-            buf, size = ["（接上一段）"], 6
-        buf.append(line[:CHUNK])
+            buf, size = [("（接上一段）", _row("（接上一段）", ""))], 6
+        buf.append((line[:CHUNK], row))
         size += len(line[:CHUNK]) + 1
     out.append(buf)
-    return [Section(at=section.at, text="\n".join(b)) for b in out]
+    return [Section(at=section.at, text="\n".join(x for x, _ in b), inactive=section.inactive,
+                    rows=[r for _, r in b] if section.rows else None) for b in out]
 
 
 def read(paths, ctx):

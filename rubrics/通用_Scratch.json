@@ -1,24 +1,104 @@
 {
-  "id": "general-scratch",
-  "title": "Scratch 作品（通用）",
-  "version": 1,
-  "kind": "scratch",
-  "scale": {"min": 80, "max": 100},
-  "context": "國小學生的 Scratch 作品。標準從寬：有做出來、意思對就給。只看積木與造型圖，沒有實際執行程式。標成「不會執行」的積木不算做到功能。看不出來就答不確定，不要猜。",
-  "items": [
-    {"id": "has_code", "title": "有寫出會執行的程式", "mode": "auto", "points": 20, "rule": {"metric": "scripts", "min": 1}},
-    {"id": "works", "title": "程式內容", "mode": "checklist", "points": 40, "checks": [
-      {"id": "start", "label": "按了會開始", "desc": "有用綠旗、按鍵或點角色這類事件讓作品開始", "points": 15},
-      {"id": "react", "label": "角色有反應", "desc": "角色或舞台會做出看得到的事（移動、說話、換造型、換背景、出聲音等其中一種）", "points": 15},
-      {"id": "control", "label": "用到重複、條件、變數或廣播", "desc": "會執行的程式裡至少用到重複、條件、變數、廣播、分身其中一種", "points": 10}
-    ]},
-    {"id": "idea", "title": "作品完整度與想法", "mode": "levels", "points": 40, "levels": {
-      "4": "主題清楚，有開頭到結果，角色和程式互相配合",
-      "3": "看得出在做什麼，主要功能有做出來",
-      "2": "做了一部分，還看得出想做什麼",
-      "1": "只有零星幾個積木",
-      "0": "沒有內容"
-    }},
-    {"id": "advice", "title": "給學生的話", "mode": "feedback", "points": 0}
-  ]
+ "id": "general-scratch",
+ "title": "Scratch 作品（通用）",
+ "version": 2,
+ "kind": "scratch",
+ "status": "approved",
+ "draft": false,
+ "context": "國小學生的 Scratch 作品。只看積木與造型圖，沒有實際執行；沒接在事件積木下面的不算做到。標準從寬：有寫、意思對就給，錯字和句子不完整不扣分。和主題無關的內容不算內容：整份離題時，「內容多寡」和「想法」選最低。只有標題、幾乎沒做時，「內容多寡」選 0。看不清楚或沒讀到的答 unsure。",
+ "items": [
+  {
+   "id": "topic",
+   "title": "扣住主題",
+   "mode": "checklist",
+   "points": 4,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "作品和這次作業的主題有關（沒有指定主題時，看得出在做什麼就算有）",
+     "points": 4,
+     "label": "和主題有關",
+     "ask": "看起來離題了"
+    }
+   ]
+  },
+  {
+   "id": "content",
+   "title": "內容多寡",
+   "mode": "levels",
+   "points": 24,
+   "levels": {
+    "4": "具體完整：該有的部分大多有，有具體的事情、資料或做法",
+    "2": "大致有：有幾點內容，但缺一塊或很簡略",
+    "1": "只有一兩句，或只做了一點點",
+    "0": "幾乎空白：只有標題、名字或空範本"
+   },
+   "ask": {
+    "0": "幾乎是空白的"
+   }
+  },
+  {
+   "id": "idea",
+   "title": "自己的想法或做法",
+   "mode": "levels",
+   "points": 10,
+   "levels": {
+    "4": "看得出自己的想法、理由或做法",
+    "2": "有一點",
+    "0": "看不出來"
+   }
+  },
+  {
+   "id": "clear",
+   "title": "看得懂",
+   "mode": "checklist",
+   "points": 2,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "版面、字或程式不影響理解；錯字不算",
+     "points": 2,
+     "label": "看得懂"
+    }
+   ]
+  },
+  {
+   "id": "runs",
+   "title": "程式會執行",
+   "mode": "checklist",
+   "points": 4,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "有接在綠旗、按鍵或點角色等事件下面、按了會動的程式",
+     "points": 4,
+     "label": "按了會動"
+    }
+   ]
+  },
+  {
+   "id": "play",
+   "title": "互動或重複",
+   "mode": "checklist",
+   "points": 6,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "會執行的程式有用到按鍵或點擊互動、重複、條件、變數或廣播其中一種",
+     "points": 6,
+     "label": "有互動或重複"
+    }
+   ]
+  },
+  {
+   "id": "advice",
+   "title": "給學生的話",
+   "mode": "feedback",
+   "points": 0
+  }
+ ],
+ "scale": {
+  "min": 80,
+  "max": 100
+ }
 }

@@ -27,7 +27,8 @@ READ_TIMEOUT = 600.0
 
 SAVE_AS = {".odt": "docx", ".pages": "docx 或 PDF", ".rtf": "docx", ".key": "pptx 或 PDF", ".heic": "jpg",
            ".webp": "png", ".gif": "png", ".bmp": "png", ".avi": "mp4", ".wmv": "mp4", ".mkv": "mp4",
-           ".xls": "PDF", ".xlsx": "PDF", ".sb2": "sb3"}
+           ".xls": "PDF", ".xlsx": "PDF", ".sb2": "sb3", ".psd": "PNG 或 PDF", ".ai": "PNG 或 PDF",
+           ".pub": "PDF", ".numbers": "PDF"}
 
 
 def format_problem(path) -> str | None:
@@ -36,8 +37,8 @@ def format_problem(path) -> str | None:
         return None
     ext = Path(path).suffix.lower()
     if ext in SAVE_AS:
-        return "有 %s 檔讀不了，請另存成 %s" % (ext, SAVE_AS[ext])
-    return "有這裡讀不了的檔案格式"
+        return "%s 這裡打不開，請學生另存成 %s" % (ext, SAVE_AS[ext])
+    return "%s 這裡打不開，請學生改交 PDF 或圖片" % (ext or "沒有副檔名的檔案")
 
 
 def fingerprint(paths=(), texts=()) -> str:
@@ -77,7 +78,7 @@ def read_all(paths, tmp: Path, adapter_id: str | None = None):
             merged.problems.append(str(e))
             continue
         except Exception:  # noqa: BLE001  原始訊息可能含路徑
-            merged.problems.append("「%s」的檔案讀不出來" % adapter.name)
+            merged.problems.append("%s打不開，請學生重交" % adapter.name)
             continue
         items = list(content.sections) + list(content.images)
         pages = [x.page for x in items if x.page]
@@ -116,6 +117,20 @@ def _jpeg(source) -> bytes:
     return out.getvalue()
 
 
+def rows(pkg: dict) -> dict:
+    """給頁面用：{段落編號: {"inactive": bool, "rows": [{"indent", "group", "text"}]}}。
+    文字逐行取自作品包的 text（已遮蔽）。沒有積木版面的作品包回傳空的。"""
+    layouts = pkg.get("rows") or {}
+    out = {}
+    for seg in pkg.get("text") or []:
+        layout = layouts.get(seg.get("at"))
+        if layout:
+            out[seg["at"]] = {"inactive": layout["inactive"],
+                              "rows": [dict(r, text=line.strip())
+                                       for r, line in zip(layout["rows"], seg["text"].split("\n"))]}
+    return out
+
+
 def build(batch: str, code: str, paths, names=None, extra=(), texts=(), notes=(), adapter_id: str | None = None,
           redact_now: bool = True) -> dict:
     """把一個人的全部檔案（加上線上文字 texts）合成一件作品。同一代號重做會蓋掉舊內容；老師的分數在別的檔案。
@@ -146,10 +161,11 @@ def _write(d: Path, code, content, used, paths, texts, notes, names, extra, old)
         pkg["source_fp"] = old["source_fp"]
     for name in ("raw_frames", "frames"):
         shutil.rmtree(d / name, ignore_errors=True)
-    for name in ("sheet.jpg", "source.mp4"):
+    for name in ("sheet.jpg", "thumb.jpg", "source.mp4"):
         (d / name).unlink(missing_ok=True)
 
     mask = (lambda s: redact.mask(str(s), names, extra)) if names is not None else str
+    layouts = {}
     problems = list(dict.fromkeys(notes + content.problems))
     segments = []
     for section in content.sections:
@@ -168,7 +184,15 @@ def _write(d: Path, code, content, used, paths, texts, notes, names, extra, old)
         if section.page:
             seg["page"] = section.page
         segments.append(seg)
+        # 積木版面只存縮排和類別，文字到要用時才從已遮蔽的 text 取（之後補遮姓名也不會漏），也不會傳給評審
+        original = str(section.text)
+        if section.rows and len(section.rows) == len(original.split("\n")) and original.strip().startswith(text):
+            layouts[seg["at"]] = {"inactive": bool(section.inactive),
+                                  "rows": [{"indent": int(r.get("indent") or 0), "group": str(r.get("group") or "")}
+                                           for r in section.rows[:len(text.split("\n"))]]}
 
+    if layouts:
+        pkg["rows"] = layouts
     if content.video:
         os.replace(content.video, d / "source.mp4")
         pkg["transcript"] = content.transcript
@@ -187,7 +211,7 @@ def _write(d: Path, code, content, used, paths, texts, notes, names, extra, old)
             else:
                 data = _jpeg(image.path)
         except Exception:  # noqa: BLE001
-            problems.append("有圖片打不開")
+            problems.append("圖片檔壞掉了，請學生重交")
             continue
         (d / "raw_frames").mkdir(exist_ok=True)
         (d / "raw_frames" / (fid + ".jpg")).write_bytes(data)
@@ -201,7 +225,8 @@ def _write(d: Path, code, content, used, paths, texts, notes, names, extra, old)
     metrics = dict(content.metrics)
     metrics.setdefault("duration", None)
     metrics.setdefault("page_count", None)
-    metrics.setdefault("images", len(frames))
+    if kind in ("pages", "slides", "text"):
+        metrics.setdefault("images", 0)   # 只算學生放進去的圖；整頁畫面不算
     if segments or kind != "video":
         metrics["segments"] = len(segments)
         metrics["chars"] = sum(len("".join(s["text"].split())) for s in segments)

@@ -1,8 +1,12 @@
 """姓名遮蔽（文字）與影格 OCR 塗抹介面。只接收呼叫者給的名單，本身不讀對照表。"""
+import atexit
+import hashlib
 import json
 import os
 import re
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 NAME_MARK = "〔姓名〕"
@@ -66,22 +70,96 @@ def ocr_available() -> bool:
     return py.is_file() and any(models.glob("*det*.onnx")) and any(models.glob("*rec*.onnx"))
 
 
+# ---------- OCR 常駐子程序 ----------
+
+class _Worker:
+    """一個載好模型的 OCR 子程序；名單經 stdin 傳入，不出現在命令列，錯誤輸出一律丟掉。"""
+
+    def __init__(self, python: str, threads: int):
+        worker = Path(__file__).with_name("ocr_worker.py")
+        self.python = python
+        self.proc = subprocess.Popen([python, "-B", str(worker), str(threads)], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def request(self, job: dict, timeout: float) -> dict | None:
+        timer = threading.Timer(timeout, self.proc.kill)
+        timer.start()
+        try:
+            self.proc.stdin.write((json.dumps(job) + "\n").encode("ascii"))
+            self.proc.stdin.flush()
+            return json.loads(self.proc.stdout.readline().decode("utf-8"))
+        except (OSError, ValueError):
+            return None
+        finally:
+            timer.cancel()
+
+    def close(self):
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(10)
+        except (OSError, subprocess.SubprocessError):
+            self.proc.kill()
+
+
+def _worker_count() -> int:
+    return int(os.environ.get("ASSESSOR_OCR_WORKERS") or max(1, min(3, (os.cpu_count() or 2) // 2)))
+
+
+_slots = threading.Semaphore(_worker_count())
+_idle: list = []
+_idle_lock = threading.Lock()
+_done: dict = {}   # (原圖指紋, 名單) → 塗好的內容；一模一樣的頁面不重複辨識
+
+
+def shutdown():
+    """結束 OCR 子程序。"""
+    with _idle_lock:
+        workers, _idle[:] = list(_idle), []
+        _done.clear()
+    for w in workers:
+        w.close()
+
+
+atexit.register(shutdown)
+
+
+def _one_image(src, dst, tokens, timeout) -> int | None:
+    data = Path(src).read_bytes()
+    key = (hashlib.sha256(data).digest(), tuple(tokens))
+    if key in _done:
+        out, hits = _done[key]
+        Path(dst).write_bytes(out)
+        return hits
+    python = str(ocr_python())
+    with _slots:
+        with _idle_lock:
+            worker = next((w for w in _idle if w.python == python and w.proc.poll() is None), None)
+            if worker:
+                _idle.remove(worker)
+        try:
+            worker = worker or _Worker(python, max(1, (os.cpu_count() or 2) // _worker_count()))
+        except OSError:
+            return None
+        res = worker.request({"names": tokens, "images": [[str(src), str(dst)]]}, timeout)
+        if not res or not res.get("ok") or not Path(dst).is_file():
+            worker.proc.kill()
+            return None
+        with _idle_lock:
+            _idle.append(worker)
+    hits = int(res.get("hits", 0))
+    if len(_done) < 200:
+        _done[key] = (Path(dst).read_bytes(), hits)
+    return hits
+
+
 def redact_images(pairs, names, timeout: int = 600):
-    """pairs=[(原圖, 輸出圖)]。成功回傳塗掉的區塊數；OCR 不可用或任一張失敗回傳 None。
-    名單經 stdin 傳給子程序，不出現在命令列，子程序的錯誤輸出一律丟掉。"""
+    """pairs=[(原圖, 輸出圖)]。成功回傳塗掉的區塊數；OCR 不可用或任一張失敗回傳 None。可由多個執行緒同時呼叫。"""
     tokens = name_tokens(names)
     if not tokens or not ocr_available():
         return None
-    job = {"names": tokens, "images": [[str(a), str(b)] for a, b in pairs]}
-    worker = Path(__file__).with_name("ocr_worker.py")
     try:
-        p = subprocess.run(
-            [str(ocr_python()), "-B", str(worker)], input=json.dumps(job).encode("utf-8"),
-            capture_output=True, timeout=timeout,
-        )
-        res = json.loads(p.stdout.decode("utf-8").strip().splitlines()[-1])
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        with ThreadPoolExecutor(_worker_count()) as pool:
+            results = list(pool.map(lambda p: _one_image(p[0], p[1], tokens, timeout), pairs))
+    except (OSError, RuntimeError):
         return None
-    if not res.get("ok") or not all(Path(b).is_file() for _, b in pairs):
-        return None
-    return int(res.get("hits", 0))
+    return None if None in results else sum(results)

@@ -145,6 +145,9 @@ def test_teacher_score_wins_and_survives_reimport_and_rubric_change(report_batch
     r = json.loads(path.read_text("utf-8"))
     r["version"] = 2
     path.write_text(json.dumps(r), "utf-8")
+    assert not store.work_state(report_batch, code)["stale"]  # 項目沒變就不必重評
+    r["context"] = "改了判斷依據"
+    path.write_text(json.dumps(r), "utf-8")
     st = store.work_state(report_batch, code)
     assert st["label"] == "需重評"
     assert next(i for i in st["items"] if i["id"] == "lv")["points"] == 2

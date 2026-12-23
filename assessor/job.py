@@ -43,21 +43,37 @@ def _title(text) -> str:
 def do_find(p) -> dict:
     from . import finder
     sources = [{**_pick(s, "id", "name", "ready"), "hint": scrub(s.get("hint") or "")} for s in finder.sources()]
-    found = finder.assignments(p.get("query") or "", p.get("source"))
+    query = p.get("query") or ""
+    found = finder.assignments(query, p.get("source"))
+    missing = None
+    if not found and query:  # 班級對不上但作業名對得上：拿掉班級再找一次
+        q = finder._norm(query)
+        want, matched = finder.find_class(q)
+        rest = q.replace(matched, " ").strip() if want else ""
+        if rest:
+            found = finder.assignments(rest, p.get("source"), False)
+            missing = want if found else None
     out = [{"key": a["key"], "source": a.get("source"), "title": _title(a.get("title")),
             "classes": [_title(c) for c in a.get("classes") or []], "count": a.get("count"),
             "updated": a.get("updated")} for a in found[:5]]
-    return {"sources": sources, "assignments": out, "more": max(0, len(found) - 5)}
+    res = {"sources": sources, "assignments": out, "more": max(0, len(found) - 5)}
+    if missing:
+        first = out[0]
+        res["沒有這個班"] = "沒有 %s，有 %s 的「%s」" % (missing, "、".join(first["classes"]) or "其他班", first["title"])
+    return res
 
 
 def do_prepare(p) -> dict:
     from . import finder
     r = finder.prepare(p["key"], p.get("class_name"), p.get("rubric_id"))
     names = _names(r["batch"])
-    out = _pick(r, "batch", "works", "ready", "to_fetch", "unreadable", "not_submitted", "unmatched", "remaining")
+    out = _pick(r, "batch", "works", "ready", "to_fetch", "unreadable", "not_submitted", "unmatched", "done", "total", "remaining")
     out.update(title=_title(r.get("title")), class_name=_title(r.get("class_name")),
                rubric=_pick(r["rubric"], "id", "title") if r.get("rubric") else None,
                notes=list(dict.fromkeys(scrub(n, names) for n in r.get("notes") or []))[:8])
+    about = r.get("description") or r.get("instructions")
+    if about:
+        out["作業說明"] = scrub(about, names)[:600]
     return out
 
 

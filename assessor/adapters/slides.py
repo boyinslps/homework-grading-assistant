@@ -1,7 +1,7 @@
 """簡報：pptx、ppt、odp。每張投影片一張整頁畫面圖，加文字與備忘稿。"""
 import shutil
 
-from . import Adapter, Content, Image, LinkRule, Section
+from . import Adapter, Content, Image, LinkRule, Section, broken_file, locked_office_file
 from . import _office
 from .pages import embedded, render_pdf
 
@@ -15,7 +15,7 @@ def _parse(path, content: Content, offset: int, with_images: bool) -> dict:
     from pptx.oxml.ns import qn
 
     deck = Presentation(str(path))
-    stats = {"pages": len(deck.slides), "pictures": 0, "animated": 0, "chars": 0}
+    stats = {"pages": len(deck.slides), "images": 0, "animated": 0, "chars": 0}
 
     def add(text, page, label=""):
         content.sections.append(Section(at=label, text=text, page=page))
@@ -39,7 +39,7 @@ def _parse(path, content: Content, offset: int, with_images: bool) -> dict:
             for blip in shape._element.iter(qn("a:blip")):
                 rid = blip.get(qn("r:embed"))
                 if rid:
-                    stats["pictures"] += 1
+                    stats["images"] += 1
                     if with_images:
                         try:
                             embedded(shape.part.related_part(rid).blob, page, content)
@@ -79,10 +79,10 @@ def _one(path, ctx, content: Content, offset: int, index: int) -> dict:
         stats = _parse(text_source, content, offset, with_images=not shots and pdf is None)
     if shots:
         content.images += [Image(path=p, page=offset + i) for i, p in enumerate(shots, 1)]
-        return stats or {"pages": len(shots), "pictures": 0, "animated": 0, "chars": 0}
+        return stats or {"pages": len(shots), "images": 0, "animated": 0, "chars": 0}
     if pdf is not None:
         pages = render_pdf(pdf, ctx, content, offset, with_text=stats is None)
-        return stats or {"pages": pages, "pictures": 0, "animated": 0, "chars": 0}
+        return stats or {"pages": pages, "images": 0, "animated": 0, "chars": 0}
     if stats is None:
         raise ValueError("unreadable")
     content.problems.append(NO_LAYOUT)
@@ -91,14 +91,18 @@ def _one(path, ctx, content: Content, offset: int, index: int) -> dict:
 
 def read(paths, ctx) -> Content:
     content = Content()
-    total = {"pages": 0, "pictures": 0, "animated": 0, "chars": 0}
+    total = {"pages": 0, "images": 0, "animated": 0, "chars": 0}
     for i, path in enumerate(paths):
         try:
             for k, v in _one(path, ctx, content, total["pages"], i).items():
                 total[k] += v
         except Exception:  # noqa: BLE001
-            content.problems.append("有一個 %s 檔打不開（可能損壞、有密碼，或這台電腦轉不了）" % path.suffix.lower())
-    content.metrics = {"page_count": total["pages"] or None, "pictures": total["pictures"],
+            ext = path.suffix.lower()
+            if ext != ".pptx" and not _office.enabled():
+                content.problems.append("%s 這裡打不開，請學生另存成 pptx 或 PDF" % ext)
+            else:
+                content.problems.append(broken_file(ext, ext == ".pptx" and locked_office_file(path)))
+    content.metrics = {"page_count": total["pages"] or None, "images": total["images"],
                        "chars_per_page": round(total["chars"] / total["pages"], 1) if total["pages"] else None,
                        "animated_pages": total["animated"]}
     content.problems = list(dict.fromkeys(content.problems))
@@ -109,5 +113,5 @@ ADAPTER = Adapter(
     id="slides", name="簡報", extensions=(".pptx", ".ppt", ".odp"), view="pages", read=read,
     links=(LinkRule(host="docs.google.com", pattern=r"/presentation/(?:u/\d+/)?d/([A-Za-z0-9_-]{10,})",
                     platform="google"),),
-    metrics={"page_count": "投影片數", "pictures": "圖片數", "chars_per_page": "每頁平均字數", "animated_pages": "有動畫的頁數"},
+    metrics={"page_count": "投影片數", "images": "圖片數", "chars_per_page": "每頁平均字數", "animated_pages": "有動畫的頁數"},
     guide="圖片是每張投影片的整頁畫面（page 是投影片號）；段落是投影片文字與備忘稿。看不到動畫與轉場的實際效果，只有數量。")

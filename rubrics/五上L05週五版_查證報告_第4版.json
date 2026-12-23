@@ -1,0 +1,228 @@
+{
+ "id": "g5-l05-fri-v4",
+ "title": "五上 L05 查證報告（週五版）第 4 版",
+ "version": 4,
+ "kind": "report",
+ "match": [
+  "查證報告",
+  "週五版"
+ ],
+ "assignment_ids": [
+  "g5-L05-fri"
+ ],
+ "draft": false,
+ "context": "五年級學生從 6 則真實網傳訊息中選一則，找到台灣事實查核中心或 MyGoPen 已發布的查核文章，整理成查證報告，全部寫在學習單。sel 是選的訊息，url 是貼的查核網址（這兩題不在本規準計分）。 給分從寬：五年級學生有寫、意思對就給分，錯字、句子不完整不扣分。",
+ "reference": {
+  "note": "取自學習單網頁；also 是另外查到的同一則訊息的其他查核文章（2026-12-23 查）。學生貼的網址符合主要網址或 also 任一筆，就用那一筆的機構與標籤核對。網址是首頁、學習單、搜尋結果或別的文章時，結果標籤答 unsure。沒有查核文章全文：正確資訊的內容對不對由老師看。",
+  "cards": [
+   {
+    "sel": "C",
+    "name": "繪畫比賽投票（LINE 訊息）",
+    "message": "LINE 訊息：親戚家小孩繪畫比賽，麻煩幫我投下 7 號小朋友，謝謝，後面附一個網址和比賽縮圖卡",
+    "organization": "MyGoPen",
+    "label": "詐騙",
+    "url": "https://www.mygopen.com/2026/08/vote-scam.html"
+   },
+   {
+    "sel": "D",
+    "name": "微波爐加熱食物有輻射（訊息）",
+    "message": "LINE 轉傳訊息：日本政府決定年底前處理所有微波爐，因為廣島大學研究發現微波爐加熱的食物含有輻射，韓國、中國也跟進",
+    "organization": "台灣事實查核中心",
+    "label": "錯誤",
+    "url": "https://tfc-taiwan.org.tw/?p=109294",
+    "also": [
+     {
+      "organization": "MyGoPen",
+      "label": "假LINE",
+      "url": "https://www.mygopen.com/2019/05/microwave.html"
+     }
+    ]
+   },
+   {
+    "sel": "E",
+    "name": "打雷時用手機、藍芽耳機（訊息）",
+    "message": "LINE 轉傳訊息：在戶外遇到打雷時，絕對不用手機接聽電話或上網，苗栗健身教練打雷時在慢跑，疑似使用藍芽耳機，不幸遭雷擊而亡",
+    "organization": "台灣事實查核中心",
+    "label": "事實釐清",
+    "url": "https://tfc-taiwan.org.tw/fact-check-reports/migration-7854"
+   },
+   {
+    "sel": "G",
+    "name": "印度街頭小吃影片（貼文）",
+    "message": "印度街頭小吃加了水溝水（網傳影片）",
+    "organization": "MyGoPen",
+    "label": "錯誤",
+    "url": "https://www.mygopen.com/2026/09/india-ai.html",
+    "also": [
+     {
+      "organization": "MyGoPen",
+      "label": "錯誤",
+      "url": "https://hakkanews.tw/2026/09/19/304290/",
+      "note": "客新聞轉載 MyGoPen 的查核文章，機構寫 MyGoPen 才算對"
+     }
+    ]
+   },
+   {
+    "sel": "H",
+    "name": "手機充電時喝水（影片）",
+    "message": "充電時講電話不能喝水（網傳影片）",
+    "organization": "MyGoPen",
+    "label": "錯誤",
+    "url": "https://www.mygopen.com/2022/01/Charging-Phone.html",
+    "also": [
+     {
+      "organization": "台灣事實查核中心",
+      "label": "錯誤",
+      "url": "https://tfc-taiwan.org.tw/fact-check-reports/migration-6824/"
+     }
+    ]
+   },
+   {
+    "sel": "K",
+    "name": "地震時躲哪裡（訊息）",
+    "message": "臉書貼文：我哥傳 Line 給我，如果遇到強地震，帶著手機、一瓶水，往大樓的電梯樓梯牆角下，抱頭蹲著，那處是住宅結構最強的金三角位置",
+    "organization": "台灣事實查核中心",
+    "label": "錯誤",
+    "url": "https://tfc-taiwan.org.tw/fact-check-reports/migration-4806"
+   }
+  ]
+ },
+ "items": [
+  {
+   "id": "tool",
+   "qid": "tool",
+   "title": "你使用的搜索工具",
+   "mode": "checklist",
+   "points": 2,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "說出使用的工具（關鍵字搜尋、以圖搜圖、智慧鏡頭至少一種）",
+     "points": 1,
+     "label": "說出用了什麼工具"
+    },
+    {
+     "id": "b",
+     "desc": "選了關鍵字搜尋的，寫出在 Google 輸入的字，且最後有加「查核」。用的是以圖搜圖或智慧鏡頭的，此項直接給分（證據引用寫工具的那一行）。完全沒寫用了什麼工具的答 no。",
+     "points": 1,
+     "label": "寫出搜尋的字，並加上「查核」"
+    }
+   ]
+  },
+  {
+   "id": "desc",
+   "qid": "desc",
+   "title": "原始內容描述",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "用自己的話說出訊息講了什麼事、說會怎樣，並說明在哪裡流傳（寫「網傳影片」「網路上」「LINE」都算說出流傳的地方；描述簡短但講得出是什麼事就給分）",
+     "points": 2,
+     "label": "用自己的話說出訊息在講什麼、在哪裡看到",
+     "ask": "沒有寫出訊息內容，可能離題了"
+    },
+    {
+     "id": "b",
+     "desc": "只描述，沒有加入「是假的」「不要相信」這類真假判斷",
+     "points": 1,
+     "label": "只描述，沒有先說真假"
+    }
+   ]
+  },
+  {
+   "id": "res",
+   "qid": "res",
+   "title": "查核結果",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "寫出查核機構名稱（報告任何一題寫出機構名稱都算）",
+     "points": 1,
+     "label": "寫出查核機構"
+    },
+    {
+     "id": "b",
+     "desc": "標籤照查核文章寫（例如錯誤、誤導）",
+     "points": 1,
+     "label": "標籤和查核文章一樣"
+    },
+    {
+     "id": "c",
+     "desc": "有一句重點，說明為什麼是這個結果",
+     "points": 1,
+     "label": "有一句重點說明原因"
+    }
+   ]
+  },
+  {
+   "id": "fact",
+   "qid": "fact",
+   "title": "正確資訊",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "用自己的話寫 1～3 點，沒有整段複製查核文章（只有明顯整段貼上才答 no；單句像照抄但無法確定時給分）",
+     "points": 2,
+     "label": "用自己的話寫，沒有整段複製"
+    },
+    {
+     "id": "b",
+     "desc": "有標出是哪個機構或人（警方、165、查核機構、專家等）說的",
+     "points": 1,
+     "label": "寫出是誰說的"
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "qid": "why",
+   "title": "為什麼會流傳",
+   "mode": "checklist",
+   "points": 2,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "說出這則訊息讓人有什麼感覺或想法（例如怕、好奇、想幫忙）",
+     "points": 1,
+     "label": "說出訊息讓人有什麼感覺"
+    },
+    {
+     "id": "b",
+     "desc": "說明理由，最好指出訊息裡的哪句話造成的",
+     "points": 1,
+     "label": "說明理由"
+    }
+   ]
+  },
+  {
+   "id": "risk",
+   "qid": "risk",
+   "title": "相信的後果",
+   "mode": "levels",
+   "points": 2,
+   "levels": {
+    "4": "說出誰會怎樣",
+    "3": "說出後果，但沒說清楚是誰",
+    "2": "有寫到一點後果，意思不完整",
+    "1": "有寫，但和後果關係不大",
+    "0": "完全沒有寫到後果"
+   }
+  },
+  {
+   "id": "advice",
+   "title": "回饋",
+   "mode": "feedback",
+   "points": 0
+  }
+ ],
+ "scale": {
+  "min": 80,
+  "max": 100
+ }
+}

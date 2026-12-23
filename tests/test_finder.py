@@ -111,8 +111,9 @@ def test_prepare_can_resume(homework, monkeypatch):
     key = finder.assignments("查證")[0]["key"]
     first = finder.prepare(key, CLS)
     assert first["remaining"] == 1 and first["works"] == 1
+    assert (first["done"], first["total"]) == (1, 2)
     second = finder.prepare(key, CLS)
-    assert "remaining" not in second and second["works"] == 2 and second["batch"] == first["batch"]
+    assert (second["done"], second["total"], second["remaining"]) == (2, 2, 0) and second["works"] == 2 and second["batch"] == first["batch"]
 
 
 def test_rubric_is_matched_by_title(homework, tmp_path):
@@ -168,3 +169,33 @@ def test_worksheet_database(tmp_path, monkeypatch):
     assert out["works"] == 2 and out["not_submitted"] == 1 and out["class_name"] == "620"
     assert NAME not in json.dumps(out, ensure_ascii=False)
     assert finder.prepare(found[0]["key"], "620")["batch"] == out["batch"]
+
+
+@pytest.mark.parametrize("files, expect_note", [(2, True), (1, False)])
+def test_whole_batch_render_failure_is_reported_and_retried(local, monkeypatch, files, expect_note):
+    from pptx import Presentation
+
+    from assessor.adapters import _office
+
+    calls = []
+
+    def broken(action, source, out, timeout=120):
+        calls.append(action)
+        _office.stats[action][0] += 1
+        return False
+
+    monkeypatch.delenv("ASSESSOR_NO_OFFICE", raising=False)
+    monkeypatch.setattr(_office, "run", broken)
+    monkeypatch.setattr(_office, "soffice", lambda: None)
+    folder = local / "虛構簡報" / CLS
+    folder.mkdir(parents=True)
+    for i in range(files):
+        p = Presentation()
+        p.slides.add_slide(p.slide_layouts[1]).shapes.title.text = "虛構%d" % i
+        p.save(folder / ("%d.pptx" % (40 - i)))
+    key = finder.assignments("虛構簡報")[0]["key"]
+    out = finder.prepare(key, CLS)
+    note = "簡報畫面全部轉不出來，請確認 PowerPoint 能開啟"
+    assert (note in out["notes"]) == expect_note and out["remaining"] == 0
+    finder.prepare(key, CLS)                       # 電腦修好後再讀一次要重新轉
+    assert len(calls) == files * 2

@@ -20,11 +20,34 @@ VIEWS = ("text", "pages", "video", "gallery")
 COMMON_METRICS = {"segments": "文字段數", "chars": "字數", "images": "圖片數", "page_count": "頁數", "duration": "影片秒數"}
 
 
+_FILE_NAMES = {".docx": "Word 檔", ".doc": "Word 檔", ".pptx": "簡報檔", ".ppt": "簡報檔", ".odp": "簡報檔",
+               ".pdf": "PDF", ".jpg": "圖片檔", ".jpeg": "圖片檔", ".png": "圖片檔", ".mp4": "影片檔", ".mov": "影片檔",
+               ".txt": "文字檔", ".md": "文字檔"}
+
+
+def broken_file(ext: str, password: bool = False) -> str:
+    """打不開的檔案給老師看的一句話（不含檔名）。"""
+    name = _FILE_NAMES.get(str(ext).lower(), "%s 檔" % ext)
+    if name == "PDF":
+        name = "PDF "
+    return "%s有密碼，請學生拿掉密碼再交" % name if password else "%s壞掉了，請學生重交" % name
+
+
+def locked_office_file(path) -> bool:
+    """加了密碼的 docx／pptx 外層是舊式複合文件，不是 zip。"""
+    with open(path, "rb") as f:
+        return f.read(4) == b"\xd0\xcf\x11\xe0"
+
+
 @dataclass
 class Section:
     at: str = ""          # 這段是什麼（角色名、欄位名…），顯示用，可重複；段落編號 s01 由共用程式給
     text: str = ""
     page: int | None = None
+    # 選填，給頁面畫成積木樣式：[{"indent": 0, "group": "events", "text": "當綠旗被點擊"}]，和 text 逐行對應。
+    # group：events motion looks sound control sensing operators variables custom other；不是積木的行填 ""。
+    rows: list | None = None
+    inactive: bool = False    # 這段沒接上事件、不會執行
 
 
 @dataclass

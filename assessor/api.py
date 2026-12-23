@@ -268,14 +268,15 @@ def release_frames(batch: str, code: str):
 
 
 def media_paths(batch: str, code: str) -> dict:
-    """{video: Path|None, raw_frames: [(id,time,Path)], frames: [(id,time,Path)], sheet: Path|None}。只給本機頁面。"""
+    """{video: Path|None, raw_frames: [(id,time,Path)], frames: [(id,time,Path)], sheet: Path|None, thumb: Path|None}。只給本機頁面。"""
     d = work_dir(batch, code)
     pkg = store.load_package(batch, code)
     pick = lambda sub: [(f["id"], f["time"], d / sub / (f["id"] + ".jpg")) for f in pkg.get("frames") or []
                         if (d / sub / (f["id"] + ".jpg")).is_file()]
     return {"video": d / "source.mp4" if (d / "source.mp4").is_file() else None,
             "raw_frames": pick("raw_frames"), "frames": pick("frames"),
-            "sheet": d / "sheet.jpg" if (d / "sheet.jpg").is_file() else None}
+            "sheet": d / "sheet.jpg" if (d / "sheet.jpg").is_file() else None,
+            "thumb": d / "thumb.jpg" if (d / "thumb.jpg").is_file() else None}
 
 
 # ---------- 批改與匯出 ----------

@@ -16,9 +16,9 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import api, export, store, scoring
+from . import api, export, rubric, store, scoring, twins
 from .common import FRAME_RE, ROOT, AssessorError, data_root, rubrics_dir
 
 HOST, PORT = "127.0.0.1", 8795
@@ -26,8 +26,12 @@ WEB_DIR = Path(__file__).with_name("web")
 # 靜態檔明確清單
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-          "/app.css": ("app.css", "text/css; charset=utf-8")}
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; "
+          "/app.css": ("app.css", "text/css; charset=utf-8"),
+          "/fonts/fonts.css": ("fonts/fonts.css", "text/css; charset=utf-8")}
+# 字型檔也是明確清單：啟動時照資料夾列出，不接受其他路徑；內容不會變，讓瀏覽器留著
+FONTS = {"/fonts/" + f.name: f for f in (WEB_DIR / "fonts").glob("*.woff2")}
+KEEP = [("Cache-Control", "public, max-age=31536000, immutable")]
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; media-src 'self'; "
        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 MAX_JSON = 2 * 1024 * 1024
 MAX_VIDEO = 500 * 1024 * 1024
@@ -272,35 +276,188 @@ def batch_view(batch: str) -> dict:
     except Exception:  # noqa: BLE001
         unmatched = []
     return {"batch": info, "works": works, "compare": api.comparison(batch), "qids": r["qids"] if r else [],
-            "rubric_id": r["id"] if r else None, "rubric_title": r["title"] if r else "",
-            "draft": bool(r and r["draft"]), "unmatched": unmatched}
+            "rubric_id": r["id"] if r else None, "rubric_title": r["title"] if r else "", "unmatched": unmatched}
 
 
-def decide_info(batch: str, state: dict) -> None:
-    """給「直接點答案」用：每個項目的題號；等級項目加上每一級的說明與分數。"""
-    rules = {i["id"]: i for i in store.batch_rubric(batch)["items"]}
-    for row in state.get("items") or []:
+def _as_question(label: str) -> str:
+    return re.sub(r"嗎$", "", re.sub(r"[。？?！!，,、；;：:\s]+$", "", str(label))) + "嗎？"
+
+
+def _questions(rule: dict, row: dict) -> tuple[int, list]:
+    """(不必問的部分已得幾分, 要老師回答的題目)；這一項的分數＝前者＋各題所選 points 的和。"""
+    asked = row.get("ask")
+    rules = {c["id"]: c for c in rule.get("checks") or []}
+    open_checks = [c for c in row.get("checks") or []
+                   if c.get("problem") or (asked and c["result"] == "no" and rules.get(c["id"], {}).get("ask"))]
+    if open_checks:
+        ids = {c["id"] for c in open_checks}
+        out = []
+        for c in open_checks:
+            custom = rules.get(c["id"], {}).get("ask")
+            out.append({"id": c["id"], "text": custom if not c.get("problem") and isinstance(custom, str)
+                        else _as_question(c.get("label") or c["desc"]),
+                        "problem": c.get("problem"), "result": c.get("result"), "comment": c.get("comment"),
+                        "evidence": c.get("evidence"),
+                        "options": [{"text": "有做到", "points": c["max"]}, {"text": "沒做到", "points": 0}]})
+        return sum(c["points"] for c in row["checks"] if c["id"] not in ids), out
+    if rule.get("mode") == "levels":
+        custom = (rule.get("ask") or {}).get(str(row.get("level"))) if asked else None
+        return 0, [{"id": "level", "text": "「%s」做到哪一級？" % row["title"], "evidence": row.get("evidence"),
+                    "comment": custom if isinstance(custom, str) else None,
+                    "options": [{"text": rule["levels"][str(n)], "points": scoring.level_points(rule["points"], n)}
+                                for n in (4, 3, 2, 1, 0) if str(n) in rule["levels"]]}]
+    if row.get("points") is None:
+        return 0, []
+    return 0, [{"id": "keep", "text": "「%s」照機器人的分數嗎？" % row["title"], "evidence": row.get("evidence"),
+                "options": [{"text": "照這個分數", "points": row["points"]}]}]
+
+
+EXCERPT = 90  # 決定面板引的原句最多幾個字
+
+
+def excerpt(package: dict, evidence, qid) -> dict | None:
+    """要老師決定時，拿給他看的學生原句（已遮名的作品文字）：{text, mark}。
+    先用機器人引的那一段；沒引就用同一題的回答。只看圖、看影片或沒有對應文字時回傳 None。"""
+    segments = [s for s in package.get("text") or [] if s.get("text") and "rows" not in s]
+    listed = evidence if isinstance(evidence, list) else [evidence] if isinstance(evidence, dict) else []
+    text, quote = "", ""
+    for ev in (e for e in listed if isinstance(e, dict)):
+        said = str(ev.get("quote") or "")
+        found = next((s for s in segments if "segment" in ev and s.get("at") == ev["segment"]), None) \
+            or next((s for s in segments if said and said in s["text"]), None)
+        if found:
+            text, quote = found["text"], said if said in found["text"] else found["text"]
+            break
+    if not text:
+        if listed or not qid:  # 有引圖或影片時間，硬塞文字反而誤導
+            return None
+        text = " ".join(s["text"] for s in segments if s.get("qid") == qid)
+    if len(text) > EXCERPT:
+        start = max(0, min(text.find(quote) - 20, len(text) - EXCERPT)) if quote else 0
+        text = ("…" if start else "") + text[start:start + EXCERPT] + ("…" if start + EXCERPT < len(text) else "")
+        quote = quote[:EXCERPT] if quote[:EXCERPT] in text else ""
+    return {"text": text, "mark": quote or text} if text else None
+
+
+def decide_info(r: dict, state: dict, package: dict) -> None:
+    """給「直接點答案」用。分數換算全在這裡（scoring／rubric 的共用函式），頁面只查表：
+    finals[加總]＝換算總分；要決定的項目附 decide={base, questions}，每個選項的 final 是只改這一題時的總分。"""
+    # 換算總分要用「這件作品適用的項目」當標準，才會和存下去的一樣（看不到版面的項目不計分）
+    used = store.applicable(r, package, {i["id"] for i in state["items"] if i.get("source") == "teacher"})[0]
+    finals = [rubric.final_score(used, n) for n in range(rubric.max_score(used) + 1)]
+    state["finals"] = finals
+    rules = {i["id"]: i for i in r["items"]}
+    blocked = set(state["pending"]) - {a["id"] for a in state["ask"]}
+    for row in state["items"]:
         rule = rules.get(row["id"]) or {}
         row["qid"] = rule.get("qid")
-        if rule.get("mode") == "levels":
-            row["options"] = [{"level": n, "text": rule["levels"][str(n)],
-                               "points": scoring.level_points(rule["points"], n)} for n in (4, 3, 2, 1, 0)]
+        if row["status"] != scoring.PENDING:
+            continue
+        base, questions = _questions(rule, row)
+        rest = state["total"] - (row["points"] or 0)
+        alone = not (blocked - {row["id"]}) and package.get("status") != "unreadable" and not state["stale"]
+        for q in questions:
+            q["excerpt"] = excerpt(package, q.get("evidence"), rule.get("qid"))
+            for o in q["options"]:
+                at = rest + base + o["points"]
+                o["final"] = finals[at] if alone and len(questions) == 1 and 0 <= at < len(finals) else None
+        row["decide"] = {"base": base, "questions": questions}
+
+
+# ---------- 整體檢視 ----------
+
+def look_alikes(batch: str) -> dict:
+    """{代號: [和它內容幾乎一樣的代號]}。"""
+    out = {}
+    for a, b in twins.pairs(batch):
+        out.setdefault(a, []).append(b)
+        out.setdefault(b, []).append(a)
+    return out
+
+
+def _result(row: dict) -> str:
+    if row["status"] == scoring.PENDING:
+        return "要你決定"
+    if row["points"] >= row["max"]:
+        return "做到"
+    return "部分" if row["points"] else "沒做到"
+
+
+def table_view(batch: str) -> dict:
+    """整班一次給：每人一列、每個評分項目一格。"""
+    r = store.batch_rubric(batch)
+    columns = [{"id": i["id"], "title": i["title"], "max": i["points"], "not_full": 0}
+               for i in r["items"] if i["mode"] != "feedback"]
+    rows = []
+    works = api.list_works_with_identity(batch)
+    people, alike = {w["code"]: w for w in works}, look_alikes(batch)
+    for w in works:
+        row = {k: w.get(k) for k in ("code", "class_name", "seat", "name", "has_work", "label", "judgement_no",
+                                     "final", "final_max", "teacher_total", "confirmed")}
+        row.update(group=group_of(w), confirmed=bool(w.get("confirmed")), thumb=None,
+                   only_saved=any(str(p).startswith("只有存檔") for p in w.get("problems") or []),
+                   items={c["id"]: {"result": "" if w["has_work"] else "不適用"} for c in columns})
+        row["twins"] = _named(people, alike.get(w["code"]))
+        rows.append(row)
+        if not w["has_work"]:
+            continue
+        if api.media_paths(batch, w["code"]).get("thumb"):
+            row["thumb"] = "/media/thumb?" + urlencode({"batch": batch, "code": w["code"]})
+        state, package = store.work_state(batch, w["code"]), store.load_package(batch, w["code"])
+        by_teacher = any(i.get("source") == "teacher" for i in state["items"])
+        if state["label"] == "需重評" or not (state["judged"] or by_teacher) \
+                or (package.get("status") == "unreadable" and not by_teacher):
+            continue
+        decide_info(r, state, package)
+        row.update(total=state["total"], finals=state["finals"])
+        for item in state["items"]:
+            if item["id"] not in row["items"]:
+                continue
+            if item["id"] in state["skipped"]:
+                row["items"][item["id"]] = {"result": "不適用"}
+                continue
+            cell = {"result": _result(item), "points": item["points"], "max": item["max"]}
+            if "decide" in item:
+                cell["decide"] = item["decide"]
+                cell["blocking"] = item["id"] not in {a["id"] for a in state["ask"]}
+            row["items"][item["id"]] = cell
+    for c in columns:
+        c["not_full"] = sum(x["items"][c["id"]]["result"] in ("部分", "沒做到") for x in rows)
+    return {"columns": columns, "rows": rows}
+
+
+def _named(people: dict, codes) -> list[dict]:
+    return [{"code": c, "class_name": people[c]["class_name"], "seat": people[c]["seat"]} for c in codes or [] if c in people]
+
+
+def add_blocks(package: dict) -> None:
+    """程式類作品：有積木版面的段落附上 rows=[{indent, group, text}] 與 inactive（任何轉接器都可提供）。"""
+    try:
+        layouts = _need("adapters._build", "rows")(package)
+    except Exception:  # noqa: BLE001  沒有版面就照文字顯示
+        return
+    for segment in package.get("text") or []:
+        if segment.get("at") in layouts:
+            segment.update(layouts[segment["at"]])
 
 
 def work_view(batch: str, code: str) -> dict:
     data = api.get_judgement(batch, code)
     media = api.media_paths(batch, code)
-    person = next((w for w in api.list_works_with_identity(batch) if w["code"] == code), {})
+    people = {w["code"]: w for w in api.list_works_with_identity(batch)}
+    person = people.get(code, {})
     pkg = data["package"]
     titles = api.question_titles(next(b.get("rubric") for b in api.list_batches() if b["id"] == batch))
     extra = {f["id"]: f for f in pkg.get("frames") or []}
     listed = lambda key: [{"id": i, "time": t, "label": extra.get(i, {}).get("label") or "",
                            "page": extra.get(i, {}).get("page")} for i, t, _ in media[key]]
-    decide_info(batch, data["state"])
+    decide_info(store.batch_rubric(batch), data["state"], pkg)
+    add_blocks(pkg)
     view = pkg.get("view") or {"video": "video", "text": "text", "pages": "pages"}.get(pkg.get("kind"), "gallery")
     return {"sections": sections(pkg, titles), "code": code, "state": data["state"],
+            "twins": _named(people, look_alikes(batch).get(code)),
             "person": {k: person.get(k) for k in ("class_name", "seat", "name")},
-            "package": dict({k: pkg.get(k) for k in ("kind", "status", "text", "transcript", "frames_state")},
+            "package": dict({k: pkg.get(k) for k in ("kind", "status", "text", "transcript", "frames_state", "title")},
                             view=view, metrics=metric_list(pkg), problems=friendly(pkg.get("problems"), titles)),
             "media": {"video": bool(media["video"]), "raw_frames": listed("raw_frames"), "frames": listed("frames")}}
 
@@ -380,7 +537,8 @@ class Handler(BaseHTTPRequestHandler):
         for key, value in (("Content-Type", ctype), ("Content-Length", str(length)),
                            ("Content-Security-Policy", CSP), ("X-Content-Type-Options", "nosniff"),
                            ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"),
-                           ("Cross-Origin-Resource-Policy", "same-origin"), ("Cache-Control", "no-store"),
+                           ("Cross-Origin-Resource-Policy", "same-origin"),
+                           *([] if any(k == "Cache-Control" for k, _ in extra) else [("Cache-Control", "no-store")]),
                            *extra):
             self.send_header(key, value)
         self.end_headers()
@@ -475,7 +633,10 @@ class Handler(BaseHTTPRequestHandler):
             body = (WEB_DIR / name).read_bytes()
             if name == "index.html":
                 body = body.replace(b"__TOKEN__", self.server.token.encode())
+                body = body.replace(b"__ICONS__", (WEB_DIR / "icons" / "icons.svg").read_bytes())
             return self._send(200, body, ctype)
+        if path in FONTS:
+            return self._file(FONTS[path], "font/woff2", KEEP)
         if path == "/oauth/callback":
             return self._oauth(q)
         batch, code = q.get("batch", ""), q.get("code", "")
@@ -489,6 +650,11 @@ class Handler(BaseHTTPRequestHandler):
             if raw:
                 self.server.seen_raw.setdefault((batch, code), set()).add(fid)
             return
+        if path == "/media/thumb":
+            thumb = api.media_paths(batch, code).get("thumb")
+            if not thumb:
+                raise HttpError(404, "沒有縮圖")
+            return self._file(thumb, "image/jpeg")
         if path == "/media/video":
             video = api.media_paths(batch, code)["video"]
             if not video:
@@ -511,6 +677,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(api.list_batches())
             if path == "/api/batch":
                 return self._json(batch_view(batch))
+            if path == "/api/table":
+                return self._json(table_view(batch))
             if path == "/api/work":
                 return self._json(work_view(batch, code))
             if path == "/api/overview":
@@ -666,6 +834,13 @@ def _export(server, b):
             "confirmed": result["confirmed"], "total": result["total"]}
 
 
+def _open_export(server, b):
+    folder = export.export_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    os.startfile(folder)  # noqa: S606  只開匯出資料夾
+    return {"folder": str(folder)}
+
+
 def _open_folder(server, b):
     folder = folder_path()
     folder.mkdir(parents=True, exist_ok=True)
@@ -707,11 +882,6 @@ def _rubric_update(server, b):
     return result if isinstance(result, dict) else {}
 
 
-def _rubric_approve(server, b):
-    _need("rubric_store", "approve")(_field(b, "id"))
-    return {}
-
-
 def _rubric_assign(server, b):
     _need("rubric_store", "assign")(_field(b, "batch"), _field(b, "id"))
     return {}
@@ -721,10 +891,10 @@ def _to_platform(server, b):
     return export.to_platform(_field(b, "batch"))
 
 
-ACTIONS = {"/api/open_folder": _open_folder, "/api/set_folder": _set_folder, "/api/set_platform": _set_platform,
+ACTIONS = {"/api/open_export": _open_export, "/api/open_folder": _open_folder, "/api/set_folder": _set_folder, "/api/set_platform": _set_platform,
            "/api/set_key": _set_key, "/api/google_connect": _google_connect,
            "/api/google_disconnect": _google_disconnect, "/api/rubric_update": _rubric_update,
-           "/api/rubric_approve": _rubric_approve, "/api/rubric_assign": _rubric_assign,
+           "/api/rubric_assign": _rubric_assign,
            "/api/to_platform": _to_platform, "/api/create": _create, "/api/roster": _roster, "/api/links": _links, "/api/process": _process,
            "/api/release": _release, "/api/save": _save, "/api/confirm": _confirm,
            "/api/firebase_classes": _firebase_classes, "/api/fetch_firebase": _fetch_firebase,

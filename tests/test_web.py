@@ -277,7 +277,6 @@ def test_settings_and_rubric_routes_use_colleague_modules(client, monkeypatch, r
     store_mod = types.ModuleType("assessor.rubric_store")
     store_mod.view = lambda i: {"id": i, "title": "甲", "status": "draft", "items": []}
     store_mod.update = lambda i, changes: calls.append((i, changes)) or {"id": i}
-    store_mod.approve = calls.append
     for name, module in (("finder", finder), ("connections", conn), ("rubric_store", store_mod)):
         monkeypatch.setitem(sys.modules, "assessor." + name, module)
     assert json.loads(client.get("/api/settings")[2])["sources"][0]["ready"] is True
@@ -285,8 +284,8 @@ def test_settings_and_rubric_routes_use_colleague_modules(client, monkeypatch, r
     assert json.loads(client.get("/api/rubric?id=t-report")[2])["status"] == "draft"
     client.ok("/api/set_platform", {"path": "D:\\平台"})
     client.ok("/api/rubric_update", {"id": "t-report", "changes": {"items": []}})
-    client.ok("/api/rubric_approve", {"id": "t-report"})
-    assert calls == ["D:\\平台", ("t-report", {"items": []}), "t-report"]
+    assert client.post("/api/rubric_approve", {"id": "t-report"})[0] == 404
+    assert calls == ["D:\\平台", ("t-report", {"items": []})]
 
 
 def test_page_words(client):
@@ -314,9 +313,88 @@ def test_decide_by_clicking(client, report_batch):
     store.submit_judgement(report_batch, code, j)
     rows = {r["id"]: r for r in web.work_view(report_batch, code)["state"]["items"]}
     assert rows["chk"]["status"] == "待確認" and [c["id"] for c in rows["chk"]["checks"] if c["problem"]] == ["b"]
-    assert [(o["level"], o["points"]) for o in rows["lv"]["options"]] == [(4, 10), (3, 8), (2, 5), (1, 3), (0, 0)]
+    assert [o["points"] for o in rows["lv"]["decide"]["questions"][0]["options"]] == [10, 8, 5, 3, 0]
+    assert rows["chk"]["decide"]["base"] == 20 and [q["id"] for q in rows["chk"]["decide"]["questions"]] == ["b"]
     client.ok("/api/save", {"batch": report_batch, "code": code,
                             "items": [{"id": "chk", "points": 30, "comment": None}, {"id": "lv", "points": 8, "comment": None}]})
     state = web.work_view(report_batch, code)["state"]
     assert not [r for r in state["items"] if r["status"] == "待確認"] and state["final"] is not None
     assert client.ok("/api/confirm", {"batch": report_batch, "works": [{"code": code, "judgement_no": 1}]})["done"] == 1
+
+
+def test_table_view_and_options_carry_final_score(client, report_batch, env):
+    path = env / "rubrics" / "report.json"
+    r = json.loads(path.read_text("utf-8"))
+    r["scale"] = {"min": 80, "max": 100}
+    r["items"][1]["checks"][1]["ask"] = True  # 沒做到要老師決定
+    path.write_text(json.dumps(r, ensure_ascii=False), "utf-8")
+    code = api.import_items(report_batch, [{"class_name": CLASS, "seat": SEAT, "name": NAME, "source": "file",
+                                            "answers": ANSWERS}])[0]["code"]
+    store.submit_judgement(report_batch, code, judgement({"segment": "s01"}))
+    data = json.loads(client.get("/api/table?batch=" + report_batch)[2])
+    row = next(x for x in data["rows"] if x["code"] == code)
+    assert [c["id"] for c in data["columns"]] == ["len", "chk", "lv"] and row["thumb"] is None
+    cell = row["items"]["chk"]
+    assert cell["result"] == "要你決定" and cell["blocking"] is False and row["items"]["lv"]["result"] == "部分"
+    total = row["total"]
+    want = [rubric.final_score(r, total - cell["points"] + cell["decide"]["base"] + p) for p in (10, 0)]
+    assert [o["final"] for o in cell["decide"]["questions"][0]["options"]] == want
+    assert row["finals"][total] == row["final"] == rubric.final_score(r, total)
+    missing = next(x for x in data["rows"] if not x["has_work"])
+    assert {c["result"] for c in missing["items"].values()} == {"不適用"}
+    assert [c["not_full"] for c in data["columns"]] == [sum(x["items"][c["id"]]["result"] in ("部分", "沒做到")
+                                                           for x in data["rows"]) for c in data["columns"]]
+    client.ok("/api/save", {"batch": report_batch, "code": code, "items": [{"id": "chk", "points": 30, "comment": None}]})
+    row = next(x for x in web.table_view(report_batch)["rows"] if x["code"] == code)
+    assert row["items"]["chk"]["result"] == "做到" and row["group"] == "ok" and row["final"] == want[0]
+    assert client.get("/media/thumb?" + urlencode({"batch": report_batch, "code": code}))[0] == 404
+    Image.new("RGB", (8, 8)).save(store.work_dir(report_batch, code) / "thumb.jpg")
+    thumb = next(x for x in web.table_view(report_batch)["rows"] if x["code"] == code)["thumb"]
+    assert client.get(thumb)[2][:2] == b"\xff\xd8"
+
+
+def test_look_alikes_reach_the_page(client, report_batch, monkeypatch):
+    opened = []
+    monkeypatch.setattr(web.os, "startfile", opened.append, raising=False)
+    said = [{"qid": "q1", "prompt": "你查到什麼？", "answer": "章魚有三顆心臟，兩顆把血送到鰓，一顆送到全身；游泳時大心臟會停下來，所以章魚喜歡用爬的移動。"}]
+    codes = [api.import_items(report_batch, [{"class_name": CLASS, "seat": s, "name": n, "source": "file", "answers": said}])[0]["code"]
+             for s, n in ((SEAT, NAME), ("41", OTHER))]
+    rows = {x["code"]: x for x in web.table_view(report_batch)["rows"]}
+    assert [t["seat"] for t in rows[codes[0]]["twins"]] == ["41"] and rows[codes[1]]["twins"][0]["code"] == codes[0]
+    assert web.work_view(report_batch, codes[1])["twins"][0]["seat"] == SEAT
+    assert client.ok("/api/open_export", {})["folder"] == str(opened[0])
+
+
+def test_excerpt_for_deciding():
+    package = {"text": [{"at": "s01", "qid": "q1", "text": "我覺得是真的，因為兩個網站都有寫。"}]}
+    cited = web.excerpt(package, [{"segment": "s01", "quote": "兩個網站都有寫"}], "q1")
+    assert cited == {"text": package["text"][0]["text"], "mark": "兩個網站都有寫"}
+    # 機器人沒引句子就拿同一題的回答；只看圖、或沒有對應文字就不硬塞
+    assert web.excerpt(package, None, "q1")["mark"] == package["text"][0]["text"]
+    assert web.excerpt(package, [{"frame": "f01"}], "q1") is None
+    assert web.excerpt(package, None, None) is None
+
+
+def test_button_total_matches_saved_total_when_item_skipped(client, report_batch, env):
+    """看不到版面的項目不計分：按鈕上的總分要和按下去之後存的一樣。"""
+    path = env / "rubrics" / "report.json"
+    r = json.loads(path.read_text("utf-8"))
+    r["scale"] = {"min": 80, "max": 100}
+    r["items"][2]["needs"] = "layout"  # lv
+    path.write_text(json.dumps(r, ensure_ascii=False), "utf-8")
+    code = api.import_items(report_batch, [{"class_name": CLASS, "seat": SEAT, "name": NAME, "source": "file",
+                                            "answers": ANSWERS}])[0]["code"]
+    package = store.load_package(report_batch, code)
+    package["problems"] = ["沒看到版面（虛構）"]
+    store.save_package(report_batch, code, package)
+    j = judgement({"segment": "s01"})
+    j["items"][0]["checks"][1] = {"id": "b", "result": "unsure"}
+    del j["items"][1]  # 不計分的項目 Agent 拿不到，也不交
+    store.submit_judgement(report_batch, code, j)
+    row = next(x for x in web.table_view(report_batch)["rows"] if x["code"] == code)
+    assert row["items"]["lv"] == {"result": "不適用"} and web.work_view(report_batch, code)["state"]["skipped"] == ["lv"]
+    cell = row["items"]["chk"]
+    for option in cell["decide"]["questions"][0]["options"]:
+        client.ok("/api/save", {"batch": report_batch, "code": code, "items": [
+            {"id": "chk", "points": cell["decide"]["base"] + option["points"], "comment": None}]})
+        assert option["final"] is not None and store.work_state(report_batch, code)["final"] == option["final"]

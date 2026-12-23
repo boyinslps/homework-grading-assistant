@@ -6,6 +6,7 @@ import argparse
 import functools
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import webbrowser
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import fetch, rubric, rubric_store, store
+from . import fetch, rubric, rubric_store, store, twins
 from .common import FRAME_RE, ROOT, AssessorError, work_dir
 from .job import scrub
 
@@ -176,6 +177,7 @@ MAX_IMAGES = 6
 TEXT_BUDGET = 16000        # next_works 一次回傳的作品文字量（字元）
 _jobs: dict = {}           # (動作, 參數) -> 執行中的工作
 _rubric_shown: set = set()  # 給過全文的 (批次, 規準雜湊)
+_given: dict = {}          # (批次, 規準雜湊) -> 給過的作品代號
 STILL = "資料比較多，還在處理。"
 
 
@@ -236,25 +238,62 @@ def _todo(batch: str) -> list[tuple]:
     return out
 
 
+def _criteria(r: dict) -> list[str]:
+    """這份標準看哪幾項。"""
+    return [i["title"] for i in r["items"] if i["mode"] != "feedback" and i["points"]]
+
+
 def _generic_rubrics(batch: str) -> list[dict]:
-    """可用的通用標準，最適合這份作業的排第一個。"""
+    """可用的現成標準，最適合這份作業的排第一個。"""
     kind = store.get_batch(batch).get("kind")
-    best = "general-" + {"slides": "slides", "pages": "slides", "report": "text"}.get(kind, str(kind))
+    kinds = {p["kind"] for p in (store.load_package(batch, c) for c in store.codes(batch))
+             if p["status"] != "unreadable"}
+    best = "general"  # 混合種類、文件、圖片、影片都用通用的
+    if len(kinds) == 1:
+        best = {"slides": "general-slides", "scratch": "general-scratch", "model3d": "general-model3d"}.get(
+            next(iter(kinds)), "general")
     found = [(x, v[0]) for x, v in rubric.available().items()
-             if x.startswith("general-") and rubric_store.compatible(v[0]["kind"], kind)]
-    return [{"rubric_id": x, "title": r["title"]} for x, r in sorted(found, key=lambda f: f[0] != best)]
+             if (x == "general" or x.startswith("general-")) and rubric_store.compatible(v[0]["kind"], kind)]
+    return [{"rubric_id": x, "title": r["title"], "會看": _criteria(r)}
+            for x, r in sorted(found, key=lambda f: (f[0] != best, f[0] != "general"))]
+
+
+def _void_note(batch: str) -> str | None:
+    """換了或改了標準之後要告訴老師的話；不用重評就是 None。"""
+    states = [st for st in (store.work_state(batch, c) for c in store.codes(batch)) if st["stale"]]
+    if not states:
+        return None
+    r = store.batch_rubric(batch)
+    redo = {i for st in states for i in st["redo"]}
+    titles = [i["title"] for i in r["items"] if i["id"] in redo]
+    if len(titles) == len(_criteria(r)):
+        return "原本評好的 %d 件要重評（老師改過的分數保留）。" % len(states)
+    return "原本評好的 %d 件只要補評：%s。其他判斷和老師改過的分數照舊。" % (len(states), "、".join(titles))
+
+
+def _default_rubric(batch: str) -> list[dict]:
+    """沒有評分標準就先套最合適的現成標準；回傳現成清單（第一個是套上的）。"""
+    found = _generic_rubrics(batch)
+    if found:
+        rubric_store.assign(batch, found[0]["rubric_id"])
+    return found
 
 
 def find_homework(query: str = "") -> str:
     """第一步：找老師說的作業。老師說「幫我評 502 班的查證報告」時，query 就填「502 查證報告」。
-    回傳最多 5 個符合的作業（key、標題、班級、件數）與各作品來源是否可用。"""
+    回傳最多 5 個符合的作業（key、標題、班級、件數）。老師一次交代兩份作業，就依序做完再一起回報。"""
     r = _job("find", query=query)
     if r is None:
         return _reply({}, STILL + "用同樣的 query 再呼叫一次 find_homework。")
     found = r["assignments"]
+    absent = r.get("沒有這個班")
+    if found:  # 找到了就不必講其他來源怎麼接
+        r = {k: v for k, v in r.items() if k != "sources"}
     if not found:
         step = ("沒找到。換少一點的關鍵字（或 query 留空看全部）再找一次；還是沒有，就把 sources 裡 ready=false 的 hint "
                 "用白話告訴老師，或請老師把作品放進收件匣資料夾。")
+    elif absent:
+        step = "先把「沒有這個班」那句告訴老師。只有一個接近的就接著做，回報時講明白評的是哪一班；有好幾個才請老師選。"
     elif len(found) == 1 and len(found[0]["classes"]) <= 1:
         step = "只有一個符合，直接呼叫 prepare_grading(key)。"
     else:
@@ -265,7 +304,8 @@ def find_homework(query: str = "") -> str:
 
 def prepare_grading(key: str, class_name: str | None = None, rubric_id: str | None = None) -> str:
     """把某個作業（find_homework 給的 key）讀進來、去識別。class_name 是班級（一個作業有多班時要給）。
-    rubric_id 選填：要指定或更換評分標準時給（例如通用標準 general-text、general-slides、general-image）。
+    還沒有評分標準會先套最合適的現成標準，可以直接開始評。
+    rubric_id 選填：指定或更換評分標準（現成的有 general、general-slides、general-scratch）。換標準要重評。
     同一作業重跑是更新，不會重複建立。"""
     r = _job("prepare", key=key, class_name=class_name, rubric_id=rubric_id)
     if r is None:
@@ -275,44 +315,85 @@ def prepare_grading(key: str, class_name: str | None = None, rubric_id: str | No
         step = "還有 %d 件沒讀完，用完全相同的參數再呼叫一次 prepare_grading。" % r["remaining"]
     elif not r.get("works") and not r.get("to_fetch"):
         step = "沒有讀到任何作品。把 notes 用白話告訴老師。"
-    elif not r.get("rubric"):
-        extra["可自動算的數據"] = _auto_metrics(batch)
-        extra["現成標準"] = _generic_rubrics(batch)
-        step = ("這份作業還沒有評分標準。用白話問老師最多 3 題（最重視什麼、有沒有一定要有的東西、有沒有數量要求），"
-                "再呼叫 draft_rubric(batch=\"%s\", ...)。老師說沒想法，就用相同的 key 再呼叫 prepare_grading，"
-                "rubric_id 填一個現成標準。" % batch)
     elif r.get("to_fetch"):
         step = "有 %d 件是作品連結（例如 Canva）：先呼叫 fetch_list(\"%s\") 匯出，再呼叫 next_works(\"%s\")。" % (r["to_fetch"], batch, batch)
     else:
         step = "呼叫 next_works(\"%s\") 開始評。" % batch
+    if not r.get("rubric") and not r.get("remaining") and (r.get("works") or r.get("to_fetch")):
+        found = _default_rubric(batch)
+        if found:
+            r = {**r, "rubric": {"id": found[0]["rubric_id"], "title": found[0]["title"]}}
+            extra.update(可換的標準=found[1:], 可自動算的數據=_auto_metrics(batch))
+            step = ("已先套現成標準，不用問老師。" + step
+                    + " 作業有特別要求時才用 draft_rubric 改（或帶 rubric_id 換一份）。")
+    if not r.get("rubric") and not r.get("remaining") and r.get("works"):
+        step = "沒有現成標準可套：用 draft_rubric(batch=\"%s\", ...) 擬 3～5 項再評。" % batch
+    if r.get("rubric"):
+        r = {**r, "rubric": {**r["rubric"], "會看": _criteria(store.batch_rubric(batch))}}
+    note = _void_note(batch)
+    if note:
+        extra["注意"] = note
+    for key, name in (("done", "讀好"), ("total", "共"), ("remaining", "還沒讀")):
+        value = r.pop(key, None)
+        if value is not None:
+            r[name] = value
     return _reply({k: v for k, v in {**r, **extra}.items() if v is not None or k == "rubric"}, step)
 
 
-def draft_rubric(title: str, items: list[dict], batch: str | None = None, kind: str = "any", context: str = "",
-                 match: list[str] | None = None, rubric_id: str | None = None) -> str:
-    """擬一份評分標準（草稿）並套到 batch。items 每項只要名稱、配分、幾句「要看什麼」，例如：
-    [{"name":"內容","points":10,"look":["有寫出具體例子","有自己的想法"]},
+def draft_rubric(title: str = "", items: list[dict] | None = None, batch: str | None = None, kind: str = "any",
+                 context: str = "", match: list[str] | None = None, rubric_id: str | None = None,
+                 remove: list[str] | None = None, add: list[dict] | None = None,
+                 keep_for_future: bool = False) -> str:
+    """擬或改評分標準並套到 batch，不用等老師核可。改了只影響這份作業：現成標準不會被改壞，也不會自動套到以後的作業。
+    老師要改時只說差別：draft_rubric(batch=…, remove=["自己的想法或做法"], add=[{"name":"有沒有操作說明","look":["有寫怎麼玩"]}])。
+    沒提到的項目原封不動、原判斷保留；新項目不給 points 就沿用被換掉那項的配分。改一項＝add 同名的項目。
+    老師說「以後都這樣」才加 keep_for_future=true。
+    整份重擬才給 items：3～5 項，每項名稱、配分、要看什麼。內容的配分至少占一半（圖片、版面不可壓過內容）。
+    要分得出高低：做多做少的項目用 levels（4 是滿分，可只寫部分等級），有沒有的項目用 look。例如：
+    [{"name":"扣住主題","points":4,"look":["和主題有關"],"ask":true},
+     {"name":"內容多寡","points":24,"levels":{"4":"具體完整","2":"大致有","1":"只有一兩句","0":"幾乎空白"},"ask":{"0":true}},
      {"name":"至少 2 個角色","points":5,"auto":{"metric":"sprites","min":2}}]
-    auto 是程式自動算的項目（可用 min、max、equals，equals 可填 true/false），metric 只能用 prepare_grading 回傳的
-    「可自動算的數據」。配分加總不必是 100。標準從寬：寫「有做到什麼」，不寫扣分條件。
-    title 用作業名稱（下次同名作業會自動套用）。給 rubric_id 表示修改那一份（items 是完整清單）。"""
-    if rubric_id:
-        rubric_store.update(rubric_id, {"title": title, "items": items, **({"context": context} if context else {})})
-        problems = []
-    else:
-        made = rubric_store.draft(title, kind, items, context, match)
-        rubric_id, problems = made["id"], made["problems"]
+    ask 表示選到（look 項目是沒做到）就請老師決定。auto 由程式算（min、max、equals），只在老師提出數量要求時用，
+    metric 只能用「可自動算的數據」。配分加總不必是 100。寫「有做到什麼」，不寫扣分條件。"""
+    info = store.get_batch(batch) if batch else {}
+    base = rubric_id or info.get("rubric")
+    job = str((info.get("source") or {}).get("title") or info.get("title") or title).strip()
+    name = str(title or job).strip()
+    if not name and not base:
+        raise AssessorError("評分標準要有名稱（title）")
+    future = [str(m) for m in match or [] if str(m).strip()] or [job] if keep_for_future else []
+    shown = name if keep_for_future or "（這次用）" in name else name + "（這次用）"
+    own = False
+    if base and base.startswith("u-"):  # 自己擬的、沒有別的作業在用、也不是留給以後的，才直接改
+        own = all(b["id"] == batch for b in store.batches() if b.get("rubric") == base) \
+            and (keep_for_future or not rubric.load(base).get("match"))
+    if items is None:
+        if not base:
+            raise AssessorError("還沒有可以改的評分標準，請給完整的 items")
+        made = rubric_store.revise(base, remove, add, shown, future, context, in_place=own)
+    elif own and rubric_id:
+        rubric_store.update(rubric_id, {"title": shown, "items": items, "match": future,
+                                        **({"context": context} if context else {})})
+        made = {"id": rubric_id, "problems": []}
+    else:  # 現成標準或別的作業在用的，另存一份，不動原本的
+        made = rubric_store.draft(shown, kind, items, context, future)
+    rubric_id = made["id"]
+    step, note = "呼叫 next_works 開始評。", None
     if batch:
         rubric_store.assign(batch, rubric_id)
-    return _reply({"rubric_id": rubric_id, "條列": rubric_store.plain(rubric_id), "problems": problems},
-                  "把「條列」原樣給老師看，問「這樣可以嗎？」。可以就呼叫 approve_rubric；要改就再呼叫 draft_rubric 並帶 rubric_id。")
-
-
-def approve_rubric(rubric_id: str) -> str:
-    """老師說評分標準可以了之後呼叫。"""
-    rubric_store.approve(rubric_id)
-    return _reply({"rubric_id": rubric_id, "approved": True},
-                  "呼叫 next_works(batch) 開始評（還沒 prepare_grading 就先做）。")
+        note = _void_note(batch)
+        step = ("不用問老師可不可以，直接呼叫 next_works(\"%s\")。評完回報時說這次看哪幾項。" % batch if _todo(batch)
+                else "沒有要補評的。呼叫 grading_status(\"%s\")。" % batch)
+    if keep_for_future:
+        rubric_store.forget_match(job, rubric_id)
+        scope = "以後名稱有「%s」的作業會自動套用這份。內建的現成標準沒有動。" % "、".join(future)
+    else:
+        scope = "只用在這份作業。內建的現成標準沒有動，以後的作業不會自動套用，放心改。"
+    out = {"rubric_id": rubric_id, "會看": _criteria(rubric.load(rubric_id)), "範圍": scope,
+           "problems": made["problems"]}
+    if note:
+        out["注意"] = note
+    return _reply(out, step)
 
 
 def _template(r: dict, code: str) -> dict:
@@ -322,7 +403,8 @@ def _template(r: dict, code: str) -> dict:
             items.append({"id": i["id"], "checks": [{"id": c["id"], "result": "yes|no|unsure", "evidence": [{}]}
                                                    for c in i["checks"]]})
         elif i["mode"] == "levels":
-            items.append({"id": i["id"], "level": "0~4|unsure", "evidence": [{}]})
+            items.append({"id": i["id"], "level": "|".join(sorted(i["levels"], reverse=True)) + "|unsure",
+                          "evidence": [{}]})
         elif i["mode"] == "feedback":
             items.append({"id": i["id"], "comment": "給老師看的短評（可省略）"})
     return {"code": code, "items": items,
@@ -337,10 +419,12 @@ def _work_entry(code: str, pkg: dict) -> dict:
         seg = {"segment": s.get("id") or s.get("at"), "text": s["text"]}
         if s.get("at") is not None and s.get("at") != seg["segment"]:
             seg["at"] = s["at"]
-        seg.update({k: s[k] for k in ("label", "qid", "page", "heading") if s.get(k) not in (None, "")})
+        seg.update({k: s[k] for k in ("label", "qid", "page", "heading") if s.get(k) not in (None, "")
+                    and s[k] != seg.get("at")})
         text.append(seg)
     out = {"code": code, "kind": pkg["kind"], "problems": pkg.get("problems") or [],
-           "數據": {names.get(k, k): v for k, v in (pkg.get("metrics") or {}).items() if v is not None},
+           "數據": {names.get(k, k): v for k, v in (pkg.get("metrics") or {}).items()
+                  if v is not None and k not in ("segments", "images")},  # 段落與圖片下面就列著
            "圖片清單": [{k: f[k] for k in ("id", "label", "page", "time") if f.get(k) is not None}
                     for f in _visible_frames(pkg)],
            "作品內容": {"text": text}}
@@ -361,26 +445,33 @@ def _work_images(batch: str, code: str, pkg: dict) -> list[tuple]:
 def next_works(batch: str, limit: int = 5, show_rubric: bool = False) -> list:
     """拿接下來要評的幾件：作品文字、圖片、數據、問題，以及規準與交回格式（規準只在第一次附；忘了就 show_rubric=true）。
     看完用 submit_judgements 一次交回，再呼叫 next_works，直到 works 是空的。"""
-    info = store.get_batch(batch)
-    if not info.get("rubric"):
-        return [_reply({"batch": batch, "works": [], "可自動算的數據": _auto_metrics(batch)},
-                       "先訂評分標準：問老師最多 3 題後呼叫 draft_rubric(batch=\"%s\", ...)，或用 prepare_grading 指定現成標準。" % batch)]
+    if not store.get_batch(batch).get("rubric"):
+        _default_rubric(batch)
     if any(store.load_package(batch, c).get("frames_state") == "waiting" for c in store.codes(batch)):
         if _job("process", batch=batch) is None:
             return [_reply({"batch": batch}, STILL + "再呼叫一次 next_works。")]
     r, todo = store.batch_rubric(batch), _todo(batch)
     works, images, size, guides = [], [], 0, {}
-    for code, pkg, _ in todo:
+    scored = [i["id"] for i in r["items"] if i["mode"] != "feedback"]
+    needed = set()  # 還要判斷的項目
+    for code, pkg, st in todo:
+        redo = set(st["redo"]) if st["judged"] else set(scored) - set(st["skipped"])
+        needed |= redo
+    for code, pkg, st in todo:
         if len(works) >= max(1, min(int(limit), 10)):
             break
         entry, pics = _work_entry(code, pkg), _work_images(batch, code, pkg)
+        if st["judged"] and set(st["redo"]) < set(scored) - set(st["skipped"]):
+            entry["只需判斷"] = st["redo"]
+        elif st["skipped"]:
+            entry["不用判斷"] = st["skipped"]
         length = len(json.dumps(entry, ensure_ascii=False))
         if works and (size + length > TEXT_BUDGET or len(images) + len(pics) > MAX_IMAGES):
             break
         works.append(entry)
         images += pics
         size += length
-        if rubric_store.guide(pkg["kind"]):
+        if rubric_store.guide(pkg["kind"]) and (batch, pkg["kind"]) not in _rubric_shown:
             guides[pkg["kind"]] = rubric_store.guide(pkg["kind"])
     head = {"batch": batch, "還沒評": len(todo), "這次給": len(works)}
     if not works:
@@ -388,10 +479,21 @@ def next_works(batch: str, limit: int = 5, show_rubric: bool = False) -> list:
     shown = (batch, rubric.digest(r))
     if show_rubric or shown not in _rubric_shown:
         _rubric_shown.add(shown)
-        head.update(規準={k: r[k] for k in ("title", "context", "items", "reference") if k in r},
-                    交回格式=_template(r, "W-XXXXXX"), 證據=EVIDENCE_HELP + ' auto 項目由程式算，不用交。')
+        _rubric_shown.difference_update({x for x in _rubric_shown if x[0] == batch and x != shown})
+        _rubric_shown.add(shown)
+        part = dict(r, items=[i for i in r["items"] if i["mode"] == "feedback" or i["id"] in needed])
+        head.update(規準={k: part[k] for k in ("title", "context", "items", "reference") if k in part},
+                    交回格式=_template(part, "W-XXXXXX"), 證據=EVIDENCE_HELP + ' auto 項目由程式算，不用交。')
     if guides:
         head["看法"] = guides
+        _rubric_shown.update((batch, k) for k in guides)
+    given = _given.setdefault(shown, set())
+    again = [w["code"] for w in works if w["code"] in given]
+    if again:
+        head["提醒"] = "這幾件還沒交判斷，所以又給一次：" + "、".join(again)
+    given.update(w["code"] for w in works)
+    if any("只需判斷" in w for w in works):
+        head["補評"] = "有「只需判斷」的作品只交那幾項，其他保留原判斷；給學生的話沒要改就不用交。"
     head.update(注意=NOTICE, works=works)
     out = [_reply(head, "每件照「交回格式」做好判斷，用 submit_judgements 一次交回。要看單張大圖用 get_frames（一次最多 6 張）。")]
     for caption, data in images:
@@ -401,8 +503,8 @@ def next_works(batch: str, limit: int = 5, show_rubric: bool = False) -> list:
 
 def submit_judgements(batch: str, judgements: list[dict]) -> str:
     """一次交回多件判斷。每件 {"code":"W-…","items":[…],"feedback":{"praise":…,"suggestion":…}}（格式見 next_works）。
-    分數由程式算。回傳哪些項目待確認與原因；寫錯引文或圖片代號的可以改好重交。"""
-    saved, problems = 0, []
+    分數由程式算，回傳每件換算後的分數與要老師決定的問題；寫錯引文或圖片代號的可以改好重交。"""
+    saved, problems, scores = 0, [], []
     for j in judgements:
         code = str(j.get("code") or "")
         try:
@@ -411,6 +513,11 @@ def submit_judgements(batch: str, judgements: list[dict]) -> str:
             problems.append({"code": code if code.startswith("W-") else "", "error": str(e)})
             continue
         saved += 1
+        st = store.work_state(batch, code)
+        row = {"code": code, "分數": st["final"]}
+        if st["ask"]:
+            row["要老師決定"] = [a["question"] for a in st["ask"]]
+        scores.append(row)
         if res["pending"]:
             problems.append({"code": code, "待確認": {i["id"]: i["notes"] for i in res["items"] if i["id"] in res["pending"]}})
     left = len(_todo(batch))
@@ -418,42 +525,69 @@ def submit_judgements(batch: str, judgements: list[dict]) -> str:
             else "都交了。呼叫 grading_status(\"%s\")。" % batch)
     if problems:
         step = "待確認若是引文或代號寫錯，改好只重交那幾件；真的看不出來就留給老師。" + step
-    return _reply({"saved": saved, "problems": problems, "還沒評": left}, step)
+    return _reply({"saved": saved, "scores": scores, "problems": problems, "還沒評": left}, step)
+
+
+def _twins(batch: str) -> list[tuple]:
+    """回報時最多提三組。"""
+    return twins.pairs(batch)[:3]
 
 
 def grading_status(batch: str) -> str:
-    """評好幾件、幾件要老師看、還剩幾件、幾人沒交；附一句可以直接講給老師的話。"""
+    """評好幾件、幾件要老師決定、打不開幾件與原因、每件分數；附一句可以直接講給老師的話。"""
     store.get_batch(batch)
-    n = {"評好": 0, "要老師看": 0, "還沒評": len(_todo(batch)), "老師已確認": 0, "待抓": 0}
     todo = {c for c, _, _ in _todo(batch)}
     waiting = {w["code"] for w in fetch.list_pending(batch)}
+    n = {"評好": 0, "要老師決定": 0, "打不開": 0, "還沒評": len(todo), "老師已確認": 0, "待抓": 0}
+    scores, broken, held = [], {}, {}  # 打不開的原因、等老師放行的原因（各算件數）
     for code in store.codes(batch):
-        st = store.work_state(batch, code)
+        pkg, st = store.load_package(batch, code), store.work_state(batch, code)
         n["老師已確認"] += st["confirmed"]
         if code in todo:
             continue
-        if st["confirmed"] or (st["judged"] and not st["pending"]):
-            n["評好"] += 1
-        elif code in waiting:
+        decide = not st["confirmed"] and (not st["judged"] or bool(st["pending"]))
+        if code in waiting:
             n["待抓"] += 1
+        elif pkg["status"] == "unreadable" and st["final"] is None:
+            n["打不開"] += 1
+            why = "；".join(scrub(p) for p in pkg.get("problems") or []) or "讀不出內容"
+            broken[why] = broken.get(why, 0) + 1
         else:
-            n["要老師看"] += 1
-    reasons = []  # 打不開或等放行的原因，讓 Agent 能用白話告訴老師
-    for code in store.codes(batch):
-        pkg = store.load_package(batch, code)
-        if pkg["status"] in ("unreadable", "needs_review"):
-            reasons += [scrub(p) for p in pkg.get("problems") or []]
-    if reasons:
-        n["要老師看的原因"] = list(dict.fromkeys(reasons))[:5]
+            n["要老師決定" if decide else "評好"] += 1
+            if pkg["status"] == "needs_review":
+                for p in pkg.get("problems") or []:
+                    held[scrub(p)] = held.get(scrub(p), 0) + 1
+            if st["judged"] or st["final"] is not None:
+                scores.append({"code": code, "分數": st["final"], "要老師決定": decide})
+    twins = _twins(batch)
     missing = _job("missing", batch=batch)
     n["沒交"] = None if missing is None else missing["not_submitted"]
     line = "評好 %d 份" % n["評好"]
-    for key, text in (("要老師看", "%d 份要你看"), ("還沒評", "%d 份還沒評"), ("待抓", "%d 份的 Canva 作品還沒抓到"), ("沒交", "%d 人沒交")):
+    if n["要老師決定"]:
+        line += "，%d 份要你決定" % n["要老師決定"]
+    if broken:
+        line += "，%d 份打不開（%s）" % (n["打不開"], "；".join("%d 份%s" % (v, k) for k, v in broken.items()))
+    for key, text in (("還沒評", "%d 份還沒評"), ("待抓", "%d 份的 Canva 作品還沒抓到"), ("沒交", "%d 人沒交（名單在頁面上）")):
         if n[key]:
             line += "，" + text % n[key]
+    line += "。"
+    looked = _criteria(store.batch_rubric(batch))
+    if looked and scores:
+        names = "、".join(looked) if len(looked) <= 4 else "%s 等 %d 項" % ("、".join(looked[:3]), len(looked))
+        line += "這次看：%s。要改跟我說。" % names
+    notes = []
+    unseen = sum(bool(store.work_state(batch, c)["skipped"]) for c in store.codes(batch))
+    if unseen:
+        notes.append("有 %d 份沒看到版面，版面那一項沒有計分。" % unseen)
+    if twins:
+        notes.append("有%s內容幾乎一樣，請你看一下（表格裡名字旁有標示）。" % ("兩份" if len(twins) == 1 else "幾份"))
+    line += "".join(notes)
+    out = {"batch": batch, **n, "分數": scores, "給老師的話": line, **({"notes": notes} if notes else {})}
+    if held:
+        out["要老師看過畫面的原因"] = held
     step = ("先用 next_works 把剩下的評完。" if n["還沒評"] else
-            "把「給老師的話」告訴老師，並呼叫 open_teacher_page(\"%s\") 讓老師確認。" % batch)
-    return _reply({"batch": batch, **n, "給老師的話": line + "。"}, step)
+            "把「給老師的話」告訴老師（老師交代了兩份作業就做完一起講），並呼叫 open_teacher_page(\"%s\")。" % batch)
+    return _reply(out, step)
 
 
 def _port() -> int:
@@ -490,9 +624,12 @@ def open_teacher_page(batch: str) -> str:
                 raise AssessorError("老師頁面啟動不起來。請老師雙擊專案資料夾裡的啟動檔")
             time.sleep(0.2)
     url = "http://127.0.0.1:%d/#/%s" % (port, batch)
-    opened = False if os.environ.get("ASSESSOR_NO_BROWSER") else webbrowser.open(url)
-    return _reply({"url": url, "opened": bool(opened)},
-                  "告訴老師頁面開好了（沒自動打開就把網址給老師），看完按「確認」即可。")
+    if os.environ.get("ASSESSOR_NO_BROWSER"):
+        opened, why = False, "這個環境設定為不自動開瀏覽器"
+    else:
+        opened, why = bool(webbrowser.open(url)), "這台電腦沒有成功叫出瀏覽器"
+    out = {"url": url, "opened": opened, **({} if opened else {"沒打開的原因": why})}
+    return _reply(out, "告訴老師看完按「確認」即可。" if opened else "告訴老師沒有自動打開的原因，並把網址給老師。")
 
 
 def send_to_platform(batch: str) -> str:
@@ -506,8 +643,8 @@ def send_to_platform(batch: str) -> str:
 
 
 ROLES = {
-    "assistant": (find_homework, prepare_grading, draft_rubric, approve_rubric, next_works, get_frames,
-                  submit_judgement, submit_judgements, grading_status, open_teacher_page, send_to_platform,
+    "assistant": (find_homework, prepare_grading, draft_rubric, next_works, get_frames,
+                  submit_judgements, grading_status, open_teacher_page, send_to_platform,
                   fetch_list, fetch_submit_url, fetch_report_problem),
     "fetch": (fetch_list, fetch_submit_url, fetch_report_problem),
     "grade": (list_batches, list_works, get_rubric, get_work, get_frames, submit_judgement),

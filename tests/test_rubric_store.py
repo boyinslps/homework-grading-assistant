@@ -53,14 +53,13 @@ def test_approving_legacy_draft_keeps_hash(env):
 def test_shipped_rubrics_hash_unchanged_and_generic_valid(monkeypatch):
     monkeypatch.delenv("ASSESSOR_RUBRICS")
     all_ = rubric.available()
-    assert {"general-text", "general-slides", "general-image"} <= set(all_)
+    assert {"general", "general-slides", "general-scratch"} <= set(all_)
+    assert all_["g5-l05-fri-v4"][0]["match"] and not all_["g5-l05-fri"][0].get("match")
     for rid in ("g5-l05-doc", "g5-l05-fri", "g5-l06-doc2", "g5-video"):
         r, path = all_[rid]
         old = subprocess.run(["git", "show", "HEAD:rubrics/" + path.name], cwd=ROOT, capture_output=True, check=True)
         assert rubric.digest(r) == rubric.digest(json.loads(old.stdout.decode("utf-8-sig"))), rid
-        assert r["match"]
-    assert any(i["mode"] == "auto" for i in all_["general-slides"][0]["items"])
-    assert not any(all_[x][0].get("match") for x in ("general-text", "general-slides", "general-image"))
+    assert not any(all_[x][0].get("match") for x in ("general", "general-slides", "general-scratch"))
 
 
 def test_batch_without_rubric_then_assign_edit_and_restale():
@@ -85,7 +84,7 @@ def test_batch_without_rubric_then_assign_edit_and_restale():
 
     assert rubric_store.update(rid, {"items": [first]})["changed"] is True
     state = store.work_state(b, code)
-    assert state["label"] == "需重評" and state["stale"]
+    assert not state["stale"] and state["final"] is not None  # 只拿掉項目：不必重評
     assert [(i["id"], i["points"], i["source"]) for i in state["items"]] == [(first["id"], 7, "teacher")]
     added = rubric_store.update(rid, {"items": [first, {"title": "丙", "points": 5, "look": ["三"]}]})
     assert added["changed"] and rubric_store.view(rid)["items"][1]["id"] != second["id"]
@@ -115,3 +114,107 @@ def test_auto_equals_bool():
     r = {"items": [{"id": "a", "title": "t", "mode": "auto", "points": 5, "rule": {"metric": "uses_loop", "equals": True}}]}
     assert scoring.score(r, {"metrics": {"uses_loop": True}}, {})["total"] == 5
     assert scoring.score(r, {"metrics": {"uses_loop": False}}, {})["total"] == 0
+
+
+# ---------- 現成標準要分得出高低 ----------
+
+PKG = {"text": [{"at": "s01", "text": "內容內容"}]}
+
+
+def final(rid, content=4, idea=4, topic=True, no=()):
+    """照老師會怎麼判斷算換算分。no：沒做到的 (項目, 檢核點)。"""
+    from assessor import scoring
+    r = rubric.load(rid)
+    ev = [{"segment": "s01"}]
+    items = []
+    for i in r["items"]:
+        if i["mode"] == "levels":
+            items.append({"id": i["id"], "level": content if i["id"] == "content" else idea, "evidence": ev})
+        elif i["mode"] == "checklist":
+            items.append({"id": i["id"], "checks": [
+                {"id": c["id"], "evidence": ev,
+                 "result": "no" if (i["id"], c["id"]) in no or (i["id"] == "topic" and not topic) else "yes"}
+                for c in i["checks"]]})
+    res = scoring.score(r, PKG, {"items": items})
+    assert not res["pending"]
+    return rubric.final_score(r, res["total"]), [i["ask"] for i in res["items"] if i.get("ask")]
+
+
+@pytest.mark.parametrize("rid", ["general", "general-slides", "general-scratch"])
+def test_generic_rubrics_separate_quality(monkeypatch, rid):
+    monkeypatch.delenv("ASSESSOR_RUBRICS")
+    blank_no = {"general": (), "general-slides": (("layout", "a"), ("layout", "b")),
+                "general-scratch": (("runs", "a"), ("play", "a"))}[rid]
+    full, asks = final(rid)
+    assert 96 <= full <= 100 and not asks
+    for missing in (final(rid, content=2), final(rid, content=2, idea=2)):
+        assert 90 <= missing[0] <= 95
+    thin_no = (("play", "a"),) if rid == "general-scratch" else ()
+    assert 83 <= final(rid, content=1, idea=0, no=thin_no)[0] <= 89
+    score, asks = final(rid, content=0, idea=0, no=blank_no)
+    assert 80 <= score <= 84 and asks == ["幾乎是空白的"]
+    score, asks = final(rid, content=0, idea=0, topic=False, no=blank_no)
+    assert score <= 84 and "看起來離題了" in asks
+    assert not any(i["mode"] == "auto" for i in rubric.load(rid)["items"])
+
+
+def test_ask_needs_decision_but_has_score_and_can_be_confirmed(monkeypatch):
+    monkeypatch.delenv("ASSESSOR_RUBRICS")
+    b = store.create_batch("示範", "general")
+    code = api.import_items(b, [report_item(ANSWERS)])[0]["code"]
+    ev = [{"segment": "s01"}]
+    store.submit_judgement(b, code, {"items": [
+        {"id": "topic", "checks": [{"id": "a", "result": "no"}]}, {"id": "content", "level": 2, "evidence": ev},
+        {"id": "idea", "level": 2, "evidence": ev}, {"id": "clear", "checks": [{"id": "a", "result": "yes", "evidence": ev}]}]})
+    st = store.work_state(b, code)
+    assert (st["label"], st["final"], [a["id"] for a in st["ask"]], st["pending"]) == ("有待確認", 90, ["topic"], ["topic"])
+    api.confirm_work(b, code)
+    st = store.work_state(b, code)
+    assert (st["label"], st["final"], st["ask"], st["pending"]) == ("已確認", 90, [], [])
+    api.confirm_work(b, code, False)
+    api.set_teacher_score(b, code, "topic", 4)
+    st = store.work_state(b, code)
+    assert st["ask"] == [] and st["final"] == 92 and st["label"] == "待老師確認"
+
+
+def test_revise_keeps_untouched_judgements_and_teacher_scores():
+    b = store.create_batch("示範班作業")
+    code = api.import_items(b, [report_item(ANSWERS)])[0]["code"]
+    rid = rubric_store.draft("示範", "any", [{"name": "甲", "points": 10, "look": ["一"]},
+                                           {"name": "乙", "points": 6, "look": ["二"], "ask": True}], match=[])["id"]
+    assert rubric.load(rid)["match"] == []
+    rubric_store.assign(b, rid)
+    ev = [{"segment": "s01"}]
+    jia, yi = rubric.load(rid)["items"][:2]
+
+    def answer(item):
+        return {"id": item["id"], "checks": [{"id": item["checks"][0]["id"], "result": "yes", "evidence": ev}]}
+
+    store.submit_judgement(b, code, {"items": [answer(jia), answer(yi)], "feedback": {"praise": "讚"}})
+    api.set_teacher_score(b, code, jia["id"], 7)
+    new = rubric_store.revise(rid, remove=["乙"], add=[{"name": "有沒有操作說明"}])["id"]
+    r = rubric.load(new)
+    assert r["items"][0] == jia and r["context"] == rubric.load(rid)["context"] and r["match"] == []
+    added = r["items"][1]
+    assert (added["title"], added["points"]) == ("有沒有操作說明", 6)  # 沿用被換掉的配分
+    rubric_store.assign(b, new)
+    state = store.work_state(b, code)
+    assert state["redo"] == [added["id"]] and state["label"] == "需重評"
+    assert [(i["points"], i["status"]) for i in state["items"][:1]] == [(7, "完成")]
+    store.submit_judgement(b, code, {"items": [answer(added)]})
+    state = store.work_state(b, code)
+    assert [i["points"] for i in state["items"][:2]] == [7, 6] and not state["pending"] and state["praise"] == "讚"
+
+
+def test_layout_item_skipped_when_pages_not_rendered(monkeypatch):
+    monkeypatch.delenv("ASSESSOR_RUBRICS")
+    r = rubric.load("general-slides")
+    pkg = {"problems": ["沒看到版面（這台電腦轉不出投影片畫面），只看文字和簡報裡的圖片"]}
+    used, skipped = store.applicable(r, pkg)
+    assert skipped == {"layout"} and rubric.max_score(used) == 40 == rubric.max_score(r) - 4
+    assert store.applicable(r, {"problems": []})[1] == set()
+    # 內容完整沒有圖，要高於兩句話加圖
+    two_lines = 4 + 6 + 0 + 2 + 4
+    complete = 4 + 24 + 0 + 2 + 2
+    assert rubric.final_score(r, complete) > rubric.final_score(r, two_lines)
+    assert sum(i["points"] for i in r["items"] if i["id"] == "content") * 2 >= rubric.max_score(r)

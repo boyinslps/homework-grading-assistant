@@ -6,7 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 from . import redact, store
 from .common import AssessorError, write_bytes
@@ -178,20 +178,98 @@ def analyze_video(src: Path, clean: Path, shots: Path):
     return frames, metrics, problems, transcript
 
 
-def _sheet(d: Path, frames: list[dict]):
-    cell_w, cell_h, label, cols = 240, 320, 22, 4
-    sheet = Image.new("RGB", (cell_w * cols, (cell_h + label) * math.ceil(len(frames) / cols)), (251, 241, 222))
-    draw = ImageDraw.Draw(sheet)
-    for i, fr in enumerate(frames):
+SHEET_WIDTH = 1536
+THUMB = (480, 300)
+HERO = "開始畫面"      # Scratch 的開始畫面在總覽圖放大、也當縮圖
+
+
+def _font():
+    try:
+        return ImageFont.truetype(r"C:\Windows\Fonts\msjh.ttc", 20)
+    except OSError:
+        return ImageFont.load_default(20)
+
+
+def _caption(frame: dict) -> str:
+    t = frame.get("time")
+    note = "%d:%04.1f" % (t // 60, t % 60) if t is not None else "p%d" % frame["page"] if frame.get("page") else ""
+    return ("%s  %s" % (frame["id"], note)).strip()
+
+
+def _grid(items, cols: int, cell_w: int, cell_h: int) -> Image.Image:
+    """items=[(圖, 說明)]；不到一整列就把畫布收窄，不留整欄空白。"""
+    label = 30
+    cols = max(1, min(cols, len(items)))
+    canvas = Image.new("RGB", (cell_w * cols, (cell_h + label) * math.ceil(len(items) / cols)), (251, 241, 222))
+    draw, font = ImageDraw.Draw(canvas), _font()
+    for i, (image, text) in enumerate(items):
         x, y = i % cols * cell_w, i // cols * (cell_h + label)
+        fitted = ImageOps.contain(image, (cell_w - 6, cell_h - 4))
+        canvas.paste(fitted, (x + (cell_w - fitted.width) // 2, y + label + (cell_h - 4 - fitted.height) // 2))
+        draw.text((x + 6, y + 3), text, fill=(30, 41, 59), font=font)
+    return canvas
+
+
+def _plain_sheet(items) -> Image.Image:
+    n = len(items)
+    ratios = sorted(im.width / im.height for im, _ in items)
+    aspect = min(2.2, max(0.45, ratios[n // 2]))
+    if aspect < 0.8 and n > 4:
+        cols = min(n, 6)
+    else:
+        cols = {1: 1, 2: 2, 3: 3, 4: 2}.get(n) or (3 if n <= 9 else 4)
+    cell_w = min(960, SHEET_WIDTH // cols)
+    cell_h = round(cell_w / aspect)
+    if cell_h > 960:
+        cell_h, cell_w = 960, round(960 * aspect)
+    return _grid(items, cols, cell_w, cell_h)
+
+
+def _trim(image: Image.Image) -> Image.Image:
+    """切掉四周單色的留白（Scratch 的圖外圍常有一圈空白）。"""
+    flat = Image.new("RGB", image.size, image.getpixel((0, 0)))
+    box = ImageChops.difference(image, flat).point(lambda v: 255 if v > 8 else 0).getbbox()
+    if not box:
+        return image
+    pad = 8
+    return image.crop((max(0, box[0] - pad), max(0, box[1] - pad),
+                       min(image.width, box[2] + pad), min(image.height, box[3] + pad)))
+
+
+def _sheet(d: Path, frames: list[dict]):
+    items = []
+    for fr in frames:
         with Image.open(d / fr["file"]) as im:
-            im = im.convert("RGB")
-            im.thumbnail((cell_w - 4, cell_h - 4))
-            sheet.paste(im, (x + (cell_w - im.width) // 2, y + label))
-        t = fr.get("time")
-        note = "%d:%04.1f" % (t // 60, t % 60) if t is not None else "p%d" % fr["page"] if fr.get("page") else ""
-        draw.text((x + 6, y + 5), "%s  %s" % (fr["id"], note), fill=(30, 41, 59))
+            items.append((im.convert("RGB"), _caption(fr), HERO in str(fr.get("label", ""))))
+    heroes = [(_trim(im), text) for im, text, hero in items if hero]
+    rest = [(im, text) for im, text, hero in items if not hero]
+    if heroes and rest:   # 開始畫面放大，背景與造型縮小並排在下面
+        cols = min(2, len(heroes))
+        top = _grid(heroes, cols, SHEET_WIDTH // cols if cols == 2 else 960, 576 if cols == 2 else 720)
+        bottom = _plain_sheet([(_trim(im), text) for im, text in rest])
+        sheet = Image.new("RGB", (max(top.width, bottom.width), top.height + bottom.height), (251, 241, 222))
+        sheet.paste(top, ((sheet.width - top.width) // 2, 0))
+        sheet.paste(bottom, ((sheet.width - bottom.width) // 2, top.height))
+    else:
+        sheet = _plain_sheet(heroes or [(im, text) for im, text, _ in items])
     sheet.save(d / "sheet.jpg", quality=85)
+
+
+def _thumb(d: Path, pkg: dict):
+    """作品牆的縮圖（用塗好姓名的圖）。影片取中間那張，Scratch 取開始畫面，其他取第一張。"""
+    frames = pkg.get("frames") or []
+    if not frames:
+        return
+    chosen = next((f for f in frames if HERO in str(f.get("label", ""))),
+                  frames[len(frames) // 2] if pkg.get("kind") == "video" else frames[0])
+    with Image.open(d / chosen["file"]) as im:
+        im = im.convert("RGB")
+        if HERO in str(chosen.get("label", "")):
+            im = _trim(im)
+        if pkg.get("kind") == "pages" and im.height > im.width:   # 直式文件取上半部
+            im = im.crop((0, 0, im.width, round(im.width * THUMB[1] / THUMB[0])))
+        ImageOps.pad(im, THUMB, color=(242, 242, 247)).save(d / "thumb.jpg", quality=85)
+    pkg["thumb"] = "thumb.jpg"
 
 
 def _finish_frames(batch, code, d, pkg, state, status, problem=None):
@@ -218,6 +296,8 @@ def redact_frames(batch: str, code: str, names, extra=()) -> dict:
             return pkg
         shutil.rmtree(d / "frames", ignore_errors=True)
         (d / "sheet.jpg").unlink(missing_ok=True)
+        (d / "thumb.jpg").unlink(missing_ok=True)
+        pkg.pop("thumb", None)
         (d / "frames").mkdir()
         pairs = [(d / "raw_frames" / (f["id"] + ".jpg"), d / f["file"]) for f in pkg["frames"]]
         if redact.redact_images(pairs, names) is None:
@@ -225,6 +305,7 @@ def redact_frames(batch: str, code: str, names, extra=()) -> dict:
             _finish_frames(batch, code, d, pkg, "unchecked", "needs_review", NOT_CHECKED)
         else:
             _sheet(d, pkg["frames"])
+            _thumb(d, pkg)
             _finish_frames(batch, code, d, pkg, "redacted", "ready")
     return pkg
 
@@ -240,6 +321,7 @@ def release_frames(batch: str, code: str) -> dict:
         for f in pkg["frames"]:
             write_bytes(d / f["file"], (d / "raw_frames" / (f["id"] + ".jpg")).read_bytes())
         _sheet(d, pkg["frames"])
+        _thumb(d, pkg)
         _finish_frames(batch, code, d, pkg, "released", "ready")
     return pkg
 

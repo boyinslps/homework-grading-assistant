@@ -98,17 +98,14 @@ def test_send_output_has_no_identity_or_path(monkeypatch, report_batch):
 
 
 def test_page_estimate_matches_official_score():
-    from assessor import rubric, scoring, store, web
+    from assessor import scoring, web
     levels = {str(i): "說明" for i in range(5)}
     for points in range(0, 21):
         r = {"items": [{"id": "lv", "title": "t", "mode": "levels", "points": points, "levels": levels}]}
-        state = {"items": [{"id": "lv"}]}
-        original, store.batch_rubric = store.batch_rubric, lambda b: r
-        try:
-            web.decide_info("B-AAAAAA", state)
-        finally:
-            store.batch_rubric = original
-        for option in state["items"][0]["options"]:
+        state = {"items": [{"id": "lv", "title": "t", "status": scoring.PENDING, "points": None}],
+                 "pending": ["lv"], "ask": [], "total": 0, "stale": False}
+        web.decide_info(r, state, {})
+        for level, option in zip((4, 3, 2, 1, 0), state["items"][0]["decide"]["questions"][0]["options"]):
             pkg = {"text": [{"at": "s01", "text": "內容"}]}
-            judged = {"items": [{"id": "lv", "level": option["level"], "evidence": [{"segment": "s01"}]}]}
+            judged = {"items": [{"id": "lv", "level": level, "evidence": [{"segment": "s01"}]}]}
             assert scoring.score(r, pkg, judged)["total"] == option["points"]

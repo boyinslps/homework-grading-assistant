@@ -81,7 +81,7 @@ def test_pptx_slides_notes_and_metrics(work, tmp_path):
     batch, code, names, extra = work
     path = make_pptx(tmp_path / "deck.pptx", picture(tmp_path / "p.png"))
     pkg = _build.build(batch, code, [path], names, extra)
-    assert pkg["kind"] == "slides" and pkg["metrics"]["page_count"] == 2 and pkg["metrics"]["pictures"] == 1
+    assert pkg["kind"] == "slides" and pkg["metrics"]["page_count"] == 2 and pkg["metrics"]["images"] == 1
     assert any(s["text"] == "備忘稿內容" and s["label"] == "備忘稿" and s["page"] == 2 for s in pkg["text"])
     assert NAME not in str(pkg["text"]) and pkg["frames"]
 
@@ -157,3 +157,61 @@ def test_fetched_files_stay_blocked_until_masked(tmp_path, monkeypatch, env, ext
     assert api.process_pending(batch) == [codes[0]]
     done = store.load_package(batch, codes[0])
     assert done["status"] == "needs_review" and NAME not in str(done["text"])
+
+
+def test_images_metric_counts_only_what_student_inserted(work, tmp_path):
+    batch, code, names, extra = work
+    p = Presentation()
+    p.slides.add_slide(p.slide_layouts[1]).shapes.title.text = "沒有插圖"
+    p.save(tmp_path / "plain.pptx")
+    assert _build.build(batch, code, [tmp_path / "plain.pptx"], names, extra)["metrics"]["images"] == 0
+    # PDF：整頁掃描不算，頁面裡放的一張圖算
+    assert _build.build(batch, code, [make_pdf(tmp_path / "scan.pdf")], names, extra)["metrics"]["images"] == 0
+    import pypdfium2 as pdfium
+    pdf = pdfium.PdfDocument.new()
+    page = pdf.new_page(600, 800)
+    obj = pdfium.PdfImage.new(pdf)
+    obj.load_jpeg(_jpeg(tmp_path / "in.jpg"))
+    obj.set_matrix(pdfium.PdfMatrix().scale(200, 150).translate(100, 300))
+    page.insert_obj(obj)
+    page.gen_content()
+    pdf.save(tmp_path / "one.pdf")
+    assert _build.build(batch, code, [tmp_path / "one.pdf"], names, extra)["metrics"]["images"] == 1
+    docx_path = make_docx(tmp_path / "a.docx", picture(tmp_path / "p.png"))
+    assert _build.build(batch, code, [docx_path], names, extra)["metrics"]["images"] == 1
+
+
+def _jpeg(path):
+    Image.new("RGB", (200, 150), (30, 41, 59)).save(path)
+    return str(path)
+
+
+def test_unopenable_files_say_why_one_by_one(work, tmp_path):
+    batch, code, names, extra = work
+    files = {"a.psd": b"8BPS", "b.docx": b"broken", "c.pdf": b"broken", "d.docx": b"\xd0\xcf\x11\xe0" + b"0" * 64,
+             "e.png": b"broken"}
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    pkg = _build.build(batch, code, [tmp_path / n for n in files], names, extra)
+    assert pkg["status"] == "unreadable"
+    for expected in (".psd 這裡打不開，請學生另存成 PNG 或 PDF", "Word 檔壞掉了，請學生重交", "PDF 壞掉了，請學生重交",
+                     "Word 檔有密碼，請學生拿掉密碼再交", "圖片檔壞掉了，請學生重交"):
+        assert expected in pkg["problems"], (expected, pkg["problems"])
+
+
+def test_thumb_and_sheet_follow_page_count(work, tmp_path):
+    batch, code, names, extra = work
+    p = Presentation()
+    for n in range(3):
+        p.slides.add_slide(p.slide_layouts[1]).shapes.title.text = "第%d張" % n
+    p.save(tmp_path / "three.pptx")
+    pkg = _build.build(batch, code, [picture(tmp_path / "1.png"), picture(tmp_path / "2.png"),
+                                     picture(tmp_path / "3.png")], names, extra)
+    assert "thumb" not in pkg          # 姓名還沒處理好，不給縮圖
+    api.release_frames(batch, code)
+    d = store.work_dir(batch, code)
+    assert store.load_package(batch, code)["thumb"] == "thumb.jpg"
+    with Image.open(d / "thumb.jpg") as im:
+        assert im.size == (480, 300)
+    with Image.open(d / "sheet.jpg") as im:
+        assert im.width == 1536 and im.height < 450     # 三張排一列，沒有空列

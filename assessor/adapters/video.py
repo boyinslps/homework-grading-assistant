@@ -1,9 +1,21 @@
 """影片（mp4、mov）：場景切換點抽圖、音量、片長。ffmpeg 的做法在 ingest。"""
-from . import Adapter, Content, Image, LinkRule
+from . import Adapter, Content, Image, LinkRule, broken_file
 from .. import ingest
+from ..common import AssessorError
+
+_DAMAGED = ("檔案不是 MP4 影片", "讀不到影片的長度或畫面", "影片處理失敗，檔案可能損壞", "抽不到任何畫面")
 
 
 def read(paths, ctx) -> Content:
+    try:
+        return _read(paths, ctx)
+    except AssessorError as e:
+        if str(e) in _DAMAGED:
+            raise AssessorError(broken_file(paths[0].suffix)) from None
+        raise
+
+
+def _read(paths, ctx) -> Content:
     src = paths[0]
     clean = ctx.tmp / "clean.mp4"
     if src.suffix.lower() == ".mov":

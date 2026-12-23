@@ -18,7 +18,7 @@ def read(paths, ctx) -> Content:
         try:
             content.sections += [Section(text=line.strip()) for line in plain(path).splitlines() if line.strip()]
         except (OSError, ValueError):
-            content.problems.append("有一個文字檔打不開")
+            content.problems.append("文字檔壞掉了或看不懂編碼，請學生重交")
     return content
 
 

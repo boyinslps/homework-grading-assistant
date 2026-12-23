@@ -10,11 +10,12 @@ import re
 import tempfile
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from functools import partial
 from pathlib import Path
 
-from . import adapters, api, classroom, connections, ingest, intake, rubric, sources as readers, store
-from .adapters import _build
+from . import adapters, api, classroom, connections, ingest, intake, rubric, sources as readers, store, redact
+from .adapters import _build, _office
 from .common import AssessorError, batch_dir, data_root, locked, now, read_json, work_dir, write_bytes, write_json
 from .dpapi import crypt
 from .intake import NO_CLASS, canon_class, compact, find_class, nfkc, number, parse_person
@@ -23,6 +24,8 @@ NAMES = {"folder": "指定資料夾", "classroom": "Google Classroom", "platform
 UNMATCHED = "認不出.bin"
 CACHE_SECONDS = 600
 DRAFT = "只有存檔"
+build = partial(_build.build, redact_now=False)   # 畫面塗抹交給 prepare 的背景執行緒
+OCR_JOBS = 3
 NEED_GOOGLE = "需要先連接 Google，或請學生改放檔案"
 _HAN = "㐀-鿿"
 
@@ -441,24 +444,24 @@ def _from_link(batch: str, code: str, unit: dict, names, extra, kind: str):
     d.mkdir(parents=True, exist_ok=True)
     if rule.platform == "google":
         if not connections.google_connected():
-            _build.build(batch, code, [], names, extra, notes=[NEED_GOOGLE])
+            build(batch, code, [], names, extra, notes=[NEED_GOOGLE])
             return
         with tempfile.TemporaryDirectory(dir=d) as tmp:
             try:
                 path, text, why = classroom.download(classroom.file_info(design), Path(tmp), "link")
             except AssessorError as e:
                 path, text, why = None, None, str(e)
-            _build.build(batch, code, [path] if path else [], names, extra, texts=[text] if text else [],
+            build(batch, code, [path] if path else [], names, extra, texts=[text] if text else [],
                          notes=[why] if why else [])
         return
     if adapter.fetch:
         with tempfile.TemporaryDirectory(dir=d) as tmp:
             try:
                 files = adapter.fetch(unit["link"], adapters.Context(Path(tmp), 180, adapter.hosts))
-                _build.build(batch, code, files, names, extra, adapter_id=adapter.id)
+                build(batch, code, files, names, extra, adapter_id=adapter.id)
             except Exception as e:  # noqa: BLE001
                 why = str(e) if isinstance(e, AssessorError) else "連結的作品抓不下來，請改放檔案"
-                _build.build(batch, code, [], names, extra, notes=[why])
+                build(batch, code, [], names, extra, notes=[why])
         return
     pkg = ingest.new_package(code, "video" if kind == "video" else adapter.id,
                              {"platform": rule.platform or rule.host, "design_id": design})
@@ -481,7 +484,7 @@ def _process(batch: str, code: str, unit: dict, names, extra, kind: str):
         d.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=d) as tmp:
             got = unit["load"](Path(tmp))
-            _build.build(batch, code, got["files"], names, extra, texts=got["texts"], notes=got["notes"])
+            build(batch, code, got["files"], names, extra, texts=got["texts"], notes=got["notes"])
     with store.work_lock(batch, code):
         pkg = store.load_package(batch, code)
         pkg["source_fp"] = unit["fp"]
@@ -524,6 +527,63 @@ def unmatched(batch: str) -> list[str]:
     return json.loads(crypt(path.read_bytes(), "CryptUnprotectData").decode("utf-8"))
 
 
+def _mark_render_failed(batch, code):
+    with store.work_lock(batch, code):
+        pkg = _load(batch, code)
+        if pkg is not None:
+            pkg["render_failed"] = True
+            store.save_package(batch, code, pkg)
+
+
+def _read_units(batch, units, codes, names, extra, kind, notes, deadline) -> int:
+    """讀進還沒讀的作品，回傳剩幾件。轉檔在這個執行緒做，畫面塗抹同時在背景做。"""
+    remaining = done = 0
+    jobs = []
+    start = {k: list(v) for k, v in _office.stats.items()}
+    todo = []   # (順位, unit, code)：沒讀過的先做，上次轉不出畫面的有空再重試
+    for unit, code in zip(units, codes):
+        old = _load(batch, code)
+        fresh = old is not None and old.get("source_fp") == unit["fp"]
+        if not fresh or old.get("frames_state") == "waiting":
+            todo.append((0, unit, code))
+        elif old.get("render_failed"):
+            todo.append((1, unit, code))
+    try:
+        with ThreadPoolExecutor(OCR_JOBS) as pool:
+            for retry, unit, code in sorted(todo, key=lambda t: t[0]):
+                old = _load(batch, code)
+                fresh = not retry and old is not None and old.get("source_fp") == unit["fp"]
+                if done and time.monotonic() > deadline:
+                    remaining += not retry
+                    continue
+                if not fresh:
+                    failed = sum(a - b for a, b in _office.stats.values())
+                    try:
+                        _process(batch, code, unit, names, extra, kind)
+                    except AssessorError as e:
+                        notes.append(str(e))
+                    if sum(a - b for a, b in _office.stats.values()) > failed:
+                        _mark_render_failed(batch, code)
+                done += 1
+                if (_load(batch, code) or {}).get("frames_state") == "waiting":
+                    busy = [j for j in jobs if not j.done()]
+                    if len(busy) >= OCR_JOBS:
+                        wait(busy, return_when=FIRST_COMPLETED)
+                    jobs.append(pool.submit(ingest.redact_frames, batch, code, names, extra))
+    finally:
+        _office.close()
+    for action, what, program in (("slides", "簡報畫面", "PowerPoint"), ("word", "文件版面", "Word")):
+        tried, ok = (now - then for now, then in zip(_office.stats[action], start[action]))
+        if tried >= 2 and not ok and not _office.soffice():
+            notes.append("%s全部轉不出來，請確認 %s 能開啟" % (what, program))
+    if jobs:
+        redact.shutdown()   # 讀完就把辨識程式收掉，不佔記憶體
+    for job in jobs:
+        if job.exception():
+            notes.append("有作品的畫面沒處理完，再讀一次就好")
+    return remaining
+
+
 def prepare(key: str, class_name: str | None = None, rubric_id: str | None = None) -> dict:
     """讀進作品並去識別。同一作業同一班再跑一次＝更新同一批次；時間到了會回 remaining>0，用同樣參數再呼叫。"""
     deadline = time.monotonic() + float(os.environ.get("ASSESSOR_PREPARE_SECONDS") or 45)
@@ -548,23 +608,7 @@ def prepare(key: str, class_name: str | None = None, rubric_id: str | None = Non
         codes, names, extra = api.register_people(batch, units, roster)
         _save_unmatched(batch, unknown)
 
-        remaining = done = 0
-        for unit, code in zip(units, codes):
-            old = _load(batch, code)
-            fresh = old is not None and old.get("source_fp") == unit["fp"]
-            if fresh and old.get("frames_state") != "waiting":
-                continue
-            if done and time.monotonic() > deadline:
-                remaining += 1
-                continue
-            if fresh:
-                ingest.redact_frames(batch, code, names, extra)
-            else:
-                try:
-                    _process(batch, code, unit, names, extra, kind)
-                except AssessorError as e:
-                    notes.append(str(e))
-            done += 1
+        remaining = _read_units(batch, units, codes, names, extra, kind, notes, deadline)
 
         assigned = _assign(batch, item, key, rubric_id, notes)
     return _summary(batch, item, cls, units, codes, roster, unknown, notes, remaining, assigned)
@@ -612,11 +656,10 @@ def _summary(batch, item, cls, units, codes, roster, unknown, notes, remaining, 
     for code in set(codes):
         pkg = _load(batch, code)
         for p in (pkg or {}).get("problems") or []:
-            if "另存成" in p and p not in notes:
+            if ("另存成" in p or "重交" in p or "拿掉密碼" in p) and p not in notes:
                 notes.append(p)
     out = {"batch": batch, "title": item["title"], "class_name": cls, "works": works, "ready": ready,
            "to_fetch": to_fetch, "unreadable": unreadable, "not_submitted": len(listed - have),
-           "unmatched": len(unknown), "rubric": assigned, "notes": list(dict.fromkeys(notes))}
-    if remaining:
-        out["remaining"] = remaining
+           "unmatched": len(unknown), "rubric": assigned, "notes": list(dict.fromkeys(notes)),
+           "total": len(units), "done": len(units) - remaining, "remaining": remaining}
     return out
