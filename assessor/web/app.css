@@ -41,6 +41,8 @@ tr.click { cursor: pointer; }
 .review > div { overflow-y: auto; min-height: 0; padding-right: 4px; }
 .person { display: flex; justify-content: space-between; gap: 6px; width: 100%; margin-bottom: 4px; text-align: left; align-items: center; }
 .toggle { background: #EEEAFE; border: 1px solid #b9aee8; border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+summary { cursor: pointer; font-weight: bold; background: #FFEBD3; border: 1px solid #efd0a4; border-radius: 8px; padding: 8px 14px; margin-bottom: 12px; }
+tr.click:hover td { background: #cfe8fb; }
 .right { text-align: right; white-space: nowrap; }
 .person.on { background: #bfe3fb; border-color: #2f6f9c; border-width: 2px; }
 video { width: 100%; max-height: 52vh; background: #1e293b; }

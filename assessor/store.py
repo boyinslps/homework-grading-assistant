@@ -142,6 +142,9 @@ def _state(d, package, r) -> dict:
             if over.get("points") is not None:
                 row.update(points=over["points"], source="teacher",
                            status=scoring.PENDING if over["points"] > it["points"] else scoring.DONE)
+        if row.get("checks"):  # 給老師看的短句用目前規準的
+            labels = {c["id"]: c["label"] for c in it.get("checks") or [] if c.get("label")}
+            row["checks"] = [dict(c, label=labels[c["id"]]) if c["id"] in labels else c for c in row["checks"]]
         if row["status"] == scoring.PENDING:
             pending.append(it["id"])
         items.append(row)

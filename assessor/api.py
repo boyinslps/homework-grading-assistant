@@ -101,6 +101,12 @@ def list_rubrics() -> list[dict]:
             for r, _ in rubric.available().values()]
 
 
+def question_titles(rubric_id: str) -> dict:
+    """{題號: 規準項目名稱}，照規準順序。"""
+    found = rubric.available().get(rubric_id)
+    return {i["qid"]: i["title"] for i in found[0]["items"] if i.get("qid")} if found else {}
+
+
 def list_batches() -> list[dict]:
     """[{id,title,rubric,kind,created}]"""
     return store.batches()

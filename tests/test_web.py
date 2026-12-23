@@ -8,7 +8,8 @@ from urllib.parse import urlencode
 import pytest
 from PIL import Image
 
-from assessor import api, store, web
+from assessor import api, rubric, store, web
+from assessor.common import AssessorError
 
 from conftest import ANSWERS, CLASS, NAME, OTHER, SEAT, judgement
 
@@ -193,6 +194,40 @@ def test_classroom_class_name_is_passed(client, report_batch, fake_sources):
     client.ok("/api/fetch_classroom", body)
     client.ok("/api/fetch_classroom", {**body, "class_name": "503"})
     assert fake_sources.calls == [None, "503"]
+
+
+def test_questions_are_named_and_blank_ones_listed(client, env):
+    r = {"id": "t-q", "title": "分題", "version": 1, "kind": "report", "items": [
+        {"id": q, "qid": q, "title": t, "mode": "checklist", "points": 4,
+         "checks": [{"id": "a", "desc": "有寫；答 yes 時引用那一行", "points": 4}]}
+        for q, t in (("res", "查核結果"), ("why", "為什麼會流傳"), ("risk", "相信的後果"))]}
+    path = env / "rubrics" / "q.json"
+    path.write_text(json.dumps(r, ensure_ascii=False), "utf-8")
+    batch = api.create_batch("虛構班", "t-q")
+    answers = [{"qid": "sel", "prompt": "", "answer": "甲"}, {"qid": "why", "prompt": "為什麼？", "answer": ""},
+               {"qid": "res", "prompt": "結果？", "answer": "是錯的"}]
+    code = api.import_items(batch, [{"class_name": CLASS, "seat": SEAT, "name": NAME, "source": "firebase",
+                                     "answers": answers}])[0]["code"]
+    store.submit_judgement(batch, code, {"items": []})
+    query = urlencode({"batch": batch, "code": code})
+    view = json.loads(client.get("/api/work?" + query)[2])
+    assert [(q["title"], q["empty"]) for q in view["sections"]] == [
+        ("選的訊息", None), ("查核結果", None), ("為什麼會流傳", "沒有寫"), ("相信的後果", "沒有寫")]
+    assert "「為什麼會流傳」沒有寫" in view["package"]["problems"]
+    listed = json.loads(client.get("/api/batch?" + urlencode({"batch": batch}))[2])["works"][0]
+    assert "「為什麼會流傳」沒有寫" in listed["problems"]
+    assert "題目 why 沒有作答內容" in store.load_package(batch, code)["problems"]  # 作品包不改
+
+    store.set_teacher_total(batch, code, 90)
+    api.confirm_work(batch, code)
+    r["items"][0]["checks"][0]["label"] = "有寫查核結果"
+    path.write_text(json.dumps(r, ensure_ascii=False), "utf-8")
+    state = api.get_judgement(batch, code)["state"]
+    assert state["items"][0]["checks"][0]["label"] == "有寫查核結果"
+    assert state["confirmed"] and not state["stale"]                  # 加 label 不會變成需重評
+    r["items"][0]["checks"][0]["label"] = ""
+    with pytest.raises(AssessorError):
+        rubric.validate(r)
 
 
 def test_logs_have_no_names(client, report_batch, capfd):

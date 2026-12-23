@@ -3,7 +3,8 @@
 let token = document.querySelector('meta[name="token"]').content;
 const $ = (s) => document.querySelector(s);
 const S = { tab: "batch", batch: "", view: null, code: "", work: null, rubrics: [], edits: null };
-S.hide = localStorage.getItem("hide") === "1";
+S.hide = localStorage.getItem("hide") !== "0";  // 第一次使用預設蓋住
+const draftMark = (w) => ((w.problems || []).some((p) => p.startsWith("只有存檔")) ? h("span", { class: "chip s-check" }, "只有存檔") : null);
 const seenKey = (code) => `seen:${S.batch}:${code}`;
 // 「先不看機器人分數」打開時，老師還沒給分的作品蓋住
 const covered = (w) => S.hide && w.has_work && w.teacher_total === null;
@@ -109,6 +110,7 @@ async function selectBatch(id) {
   S.code = "";
   S.work = null;
   S.edits = null;
+  S.openImport = undefined;
   $("#batch").value = id;
   sessionStorage.setItem("batch", id);
   await loadView();
@@ -165,9 +167,14 @@ function batchPage() {
 
   const sources = kind() === "video" ? [linkCard(reload), fileCard(reload, ".mp4", "選 MP4")]
     : [fileCard(reload, ".txt,.md", "選 .txt／.md"), firebaseCard(reload), classroomCard(reload)];
-  out.push(h("div", { class: "cols" }, h("div", null, rosterCard, sources.slice(0, 1)), h("div", null, sources.slice(1))));
-  out.push(progressCard(reload), compareCard());
-  return out;
+  const imports = h("div", { class: "cols" }, h("div", null, rosterCard, sources.slice(0, 1)), h("div", null, sources.slice(1)));
+  // 還沒有作品時展開匯入；有作品後「進度」「比較」放上面
+  const hasWork = S.view.works.some((w) => w.has_work);
+  if (S.openImport === undefined) S.openImport = !hasWork;
+  if (!hasWork) return [...out, imports, progressCard(reload), compareCard()];
+  const more = h("details", { open: S.openImport }, h("summary", null, "建立批次與匯入作品"), out, imports);
+  more.addEventListener("toggle", () => { S.openImport = more.open; });
+  return [progressCard(reload), compareCard(), more];
 }
 
 function linkCard(reload) {
@@ -311,11 +318,12 @@ function progressCard(reload) {
         await reload();
         return `處理 ${r.done} 件`;
       }) : null),
+    h("div", null, "點一列可以打開那件作品。"),
     h("table", null, h("tr", null, ["班級", "座號", "姓名", "狀態", "分數", "備註"].map((t) => h("th", null, t))),
       works.map((w) => h("tr", {
         class: "click",
         onclick: () => { S.tab = "review"; S.code = w.code; S.work = null; render(); openWork(w.code); },
-      }, h("td", null, w.class_name), h("td", null, w.seat), h("td", null, w.name), h("td", null, stateChip(w)),
+      }, h("td", null, w.class_name), h("td", null, w.seat), h("td", null, w.name), h("td", null, stateChip(w), " ", draftMark(w)),
       h("td", null, score(w)), h("td", null, (w.problems || []).join("；"))))));
 }
 
@@ -345,7 +353,7 @@ function reviewPage(main) {
       S.edits = null;
       openWork(w.code);
     },
-  }, h("span", null, `${w.seat}號 ${w.name}`, h("br"), h("small", null, w.class_name)),
+  }, h("span", null, `${w.seat}號 ${w.name}`, h("br"), h("small", null, w.class_name, " "), draftMark(w)),
     h("span", { class: "right" }, stateChip(w), h("br"), score(w)))));
   const n = eligible().length;
   const bulk = action(`確認所有沒有待確認項目的作品（${n} 件）`, async () => {
@@ -376,6 +384,8 @@ function reviewPage(main) {
       return "";
     })), h("div", { class: "review" }, list, content, judge));
   if (S.work && S.work.code === S.code) { drawContent(content); drawJudge(judge); }
+  const current = list.querySelector(".person.on");
+  if (current) current.scrollIntoView({ block: "nearest" });
 }
 
 async function refresh() {
@@ -383,6 +393,20 @@ async function refresh() {
   if (S.code) S.work = await call("/api/work?" + qs({ batch: S.batch, code: S.code }));
   S.edits = null;
   render();
+}
+
+function nextButton() {
+  const at = S.view.works.findIndex((w) => w.code === S.code);
+  const next = S.view.works.slice(at + 1).find((w) => w.has_work);
+  return h("button", {
+    type: "button", id: "next", disabled: !next,
+    onclick: async () => {
+      if (!(await leaveOk())) return;
+      S.edits = null;
+      say("");
+      await openWork(next.code);
+    },
+  }, "下一件");
 }
 
 async function openWork(code) {
@@ -445,15 +469,14 @@ function drawContent(box) {
       class: "seg", "data-start": t.start, onclick: () => seek(t.start),
     }, h("small", null, clock(t.start) + " "), h("span", { class: "body" }, t.text)))));
   }
-  if (pkg.text && pkg.text.length) {
-    let last = null;
-    const rows = [];
-    for (const s of pkg.text) {
-      if (s.prompt && s.qid !== last) rows.push(h("div", { class: "prompt" }, s.prompt));
-      last = s.qid || null;
-      rows.push(h("div", { class: "seg", "data-seg": s.at }, h("small", null, s.at + " "), h("span", { class: "body" }, s.text)));
-    }
-    out.push(card("mint", "作品內容", rows));
+  // 段落編號只用來標示，不顯示給人看
+  const seg = (t) => h("div", { class: "seg", "data-seg": t.at }, h("span", { class: "body" }, t.text));
+  if (S.work.sections) {
+    out.push(card("mint", "作品內容", S.work.sections.map((q) => [h("div", { class: "prompt" }, q.title),
+      q.prompt && q.prompt !== q.title ? h("small", null, q.prompt) : null,
+      q.empty ? h("div", { class: "warn" }, q.empty) : q.segments.map(seg)])));
+  } else if (pkg.text && pkg.text.length) {
+    out.push(card("mint", "作品內容", pkg.text.map(seg)));
   }
   box.replaceChildren(...out);
 }
@@ -519,7 +542,7 @@ function evidence(list) {
     if (ev.time !== undefined) parts.push(`時間 ${typeof ev.time === "number" ? clock(ev.time) : ev.time}`);
     if (ev.frame !== undefined) parts.push(`影格 ${ev.frame}`);
     if (ev.page !== undefined) parts.push(`第 ${ev.page} 頁`);
-    if (ev.segment !== undefined) parts.push(`段落 ${ev.segment}`);
+    if (ev.segment !== undefined) parts.push("看這一段");
     if (ev.quote !== undefined) parts.push(`「${ev.quote}」`);
     return h("button", { type: "button", class: "ev", title: parts.join(" "), onclick: () => showEvidence(ev) }, parts.join(" "));
   });
@@ -636,7 +659,7 @@ function itemCard(row) {
   // 檢核點自己會顯示原因，上面不重複列「代號：原因」
   const notes = (row.notes || []).filter((n) => !(row.checks || []).some((c) => String(n).startsWith(c.id + "："))).map((n) => h("div", { class: pending ? "warn" : "" }, note(n)));
   const checks = (row.checks || []).map((c) => h("div", { class: "check" },
-    h("div", null, `${c.desc}（${c.points}／${c.max}）${RESULT[c.result] || "沒有作答"}`),
+    h("div", null, `${c.label || c.desc}（${c.points}／${c.max}）${RESULT[c.result] || "沒有作答"}`),
     c.problem && c.problem !== RESULT[c.result] ? h("div", { class: "warn" }, c.problem) : null,
     c.comment ? h("div", null, c.comment) : null,
     h("div", { class: "row" }, evidence(c.evidence))));
@@ -667,13 +690,14 @@ function drawJudge(box) {
     }
   };
   const mineCard = h("section", { class: "card violet" },
-    h("div", { class: "row" }, h("h3", null, "我給的總分"), mine, "（0～100）"),
+    h("div", { class: "row" }, h("h3", null, "我給的總分"), mine, "（通常 80～100）"),
     h("div", { class: "row" }, "一句理由（可不填）", why),
     h("div", { class: "row" }, action("存我的分數", async () => {
       checkMine();
       if (mine.value.trim() === "" && state.teacher_total === null) throw new Error("先填分數");
       await save();
       await refresh();
+      $("#next").focus();
       return "已儲存";
     }, { class: "main" }), state.teacher_total === null ? null : action("清除", async () => {
       mine.value = "";
@@ -707,9 +731,9 @@ function drawJudge(box) {
       if (r.failed[0].reason.includes("剛剛有更新")) return "這件剛重新評過，已換成新結果，看一下再按一次「確認」。";
       throw new Error(r.failed[0].reason);
     }, { class: "main" });
-  const bar = h("div", { class: "bar" }, h("h3", { id: "score" }), chip(state.label), saveBtn, confirmBtn);
+  const bar = h("div", { class: "bar" }, h("h3", { id: "score" }), chip(state.label), saveBtn, confirmBtn, nextButton());
   if (hidden) {
-    box.replaceChildren(h("div", { class: "bar" }, h("h3", { id: "score" })), mineCard,
+    box.replaceChildren(h("div", { class: "bar" }, h("h3", { id: "score" }), nextButton()), mineCard,
       h("div", null, "存好你的分數後，才會顯示機器人的評分。"));
     showScore();
     return;

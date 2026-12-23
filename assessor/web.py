@@ -93,6 +93,53 @@ def parse_links(text: str) -> list[dict]:
     return rows
 
 
+# ---------- 題目名稱 ----------
+
+QUESTION_NAMES = {"sel": "選的訊息", "url": "查核網址", "tool": "使用的搜尋工具", "desc": "原始內容描述",
+                  "res": "查核結果", "fact": "正確資訊", "why": "為什麼會流傳", "risk": "相信的後果"}
+QUESTION_ORDER = ("sel", "url", "tool", "desc", "res", "fact", "why", "risk")
+_PROBLEMS = ((re.compile(r"^題目 (\S+) 沒有作答內容$"), "「%s」沒有寫"),
+             (re.compile(r"^題目 (\S+) 有讀不懂的作答格式$"), "「%s」有讀不懂的內容"))
+
+
+def question_name(qid: str, titles: dict) -> str:
+    return titles.get(qid) or QUESTION_NAMES.get(qid) or "其他題目"
+
+
+def friendly(problems, titles: dict) -> list[str]:
+    """只改顯示的字：題號換成題目名稱，不動存起來的作品包。"""
+    out = []
+    for text in problems or []:
+        for pattern, template in _PROBLEMS:
+            m = pattern.match(text)
+            if m:
+                text = template % question_name(m.group(1), titles)
+                break
+        out.append(text)
+    return out
+
+
+def sections(package: dict, titles: dict) -> list[dict] | None:
+    """分題作品照題目分組，沒寫的題目也列出；整份文件（沒有題號）回傳 None。"""
+    asked = package.get("qids")
+    if asked is None:
+        return None
+    qids = list(dict.fromkeys(asked))
+    # 規準題號全部對不上代表套錯規準，不把整份規準的題目列成沒寫
+    if not package.get("qids_unclear") and set(titles) & set(qids):
+        qids += [q for q in titles if q not in qids]
+    qids.sort(key=lambda q: QUESTION_ORDER.index(q) if q in QUESTION_ORDER else len(QUESTION_ORDER))
+    out = []
+    for qid in qids:
+        segments = [s for s in package.get("text") or [] if s.get("qid") == qid]
+        empty = None
+        if not segments:
+            empty = "有圖片或內容沒讀到" if qid in (package.get("unread_qids") or []) else "沒有寫"
+        out.append({"title": question_name(qid, titles), "prompt": segments[0].get("prompt", "") if segments else "",
+                    "segments": segments, "empty": empty})
+    return out
+
+
 # ---------- 資料 ----------
 
 def batch_view(batch: str) -> dict:
@@ -100,7 +147,12 @@ def batch_view(batch: str) -> dict:
     if not info:
         raise AssessorError("找不到這個批次")
     r = next((x for x in api.list_rubrics() if x["id"] == info["rubric"]), None)
-    return {"batch": info, "works": api.list_works_with_identity(batch), "compare": api.comparison(batch), "qids": r["qids"] if r else [],
+    titles = api.question_titles(info["rubric"])
+    works = api.list_works_with_identity(batch)
+    for w in works:
+        if w.get("problems"):
+            w["problems"] = friendly(w["problems"], titles)
+    return {"batch": info, "works": works, "compare": api.comparison(batch), "qids": r["qids"] if r else [],
             "rubric_title": r["title"] if r else info["rubric"], "draft": bool(r and r["draft"])}
 
 
@@ -109,10 +161,11 @@ def work_view(batch: str, code: str) -> dict:
     media = api.media_paths(batch, code)
     person = next((w for w in api.list_works_with_identity(batch) if w["code"] == code), {})
     pkg = data["package"]
-    return {"code": code, "state": data["state"],
+    titles = api.question_titles(next(b["rubric"] for b in api.list_batches() if b["id"] == batch))
+    return {"sections": sections(pkg, titles), "code": code, "state": data["state"],
             "person": {k: person.get(k) for k in ("class_name", "seat", "name")},
-            "package": {k: pkg.get(k) for k in ("kind", "status", "problems", "text", "transcript",
-                                                "metrics", "frames_state")},
+            "package": dict({k: pkg.get(k) for k in ("kind", "status", "text", "transcript", "metrics", "frames_state")},
+                            problems=friendly(pkg.get("problems"), titles)),
             "media": {"video": bool(media["video"]),
                       "raw_frames": [{"id": i, "time": t} for i, t, _ in media["raw_frames"]],
                       "frames": [{"id": i, "time": t} for i, t, _ in media["frames"]]}}

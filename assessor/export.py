@@ -81,7 +81,7 @@ def _write_excel(data, path):
             for check in item.get("checks") or []:
                 result = _RESULT.get(check.get("result"), "")
                 note = "；".join(x for x in (check.get("problem"), check.get("comment")) if x and x != result)
-                detail.append([*who, item["title"], check["desc"], check["points"], check["max"],
+                detail.append([*who, item["title"], check.get("label") or check["desc"], check["points"], check["max"],
                                result, note])
     _sheet(ws, header, rows, [9, 6, 12, *[16] * len(scored), 7, 8, 9, 20, 20, 40, 40])
     _sheet(wb.create_sheet("逐項明細"), ["班級", "座號", "姓名", "項目", "檢核點", "得分", "配分", "狀態", "評語"],

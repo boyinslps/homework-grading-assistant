@@ -53,6 +53,8 @@ def validate(r: dict) -> dict:
                 _bad("項目 %s 的 checks 不對" % it["id"])
             if sum(c["points"] for c in checks) != pts:
                 _bad("項目 %s 的檢核點配分加總不等於 points" % it["id"])
+            if any("label" in c and not (isinstance(c["label"], str) and c["label"].strip()) for c in checks):
+                _bad("項目 %s 的 label 要是文字" % it["id"])
         elif mode == "levels":
             if set((it.get("levels") or {}).keys()) != {"0", "1", "2", "3", "4"}:
                 _bad("項目 %s 的 levels 要有 0 到 4" % it["id"])
@@ -62,6 +64,9 @@ def validate(r: dict) -> dict:
 
 
 def digest(r: dict) -> str:
+    # label 只是給老師看的短句，不算進雜湊（加上它不讓舊判斷變「需重評」）
+    r = dict(r, items=[dict(i, checks=[{k: v for k, v in c.items() if k != "label"} for c in i["checks"]])
+                       if "checks" in i else i for i in r["items"]])
     return hashlib.sha256(json.dumps(r, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
