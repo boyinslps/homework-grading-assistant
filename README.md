@@ -59,15 +59,7 @@
 
 ## 運作方式
 
-```mermaid
-flowchart LR
-  A["資料夾<br/>Classroom<br/>Canva"] --> B["轉接器<br/>統一成文字、畫面、數據"]
-  B --> C["去識別<br/>姓名換成代號"]
-  C <-->|MCP| D["AI Agent<br/>判斷並附上依據"]
-  C --> E["查證與計分<br/>由程式執行"]
-  E --> F["老師確認<br/>對回姓名"]
-  F --> G["Excel<br/>Word<br/>評分平台"]
-```
+<img src="docs/media/flow.svg" alt="流程：收作品、轉接器、去識別，經 MCP 交給 AI 判斷，再由程式查證計分、老師確認" width="100%">
 
 AI 只碰得到 MCP 那一段。其餘都在老師的電腦上執行。
 

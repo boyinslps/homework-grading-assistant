@@ -28,15 +28,7 @@ I teach computer science at an elementary school in Taiwan. Work arrives as Word
 
 ## How it works
 
-```mermaid
-flowchart LR
-  A["Folder<br/>Classroom<br/>Canva"] --> B["Adapters<br/>text, images, metrics"]
-  B --> C["De-identify"]
-  C <-->|MCP| D["AI agent<br/>judges with evidence"]
-  C --> E["Verify and score<br/>in code"]
-  E --> F["Teacher review"]
-  F --> G["Excel / Word"]
-```
+<img src="docs/media/flow.en.svg" alt="Collect, adapt, de-identify, let the AI agent judge over MCP, verify and score in code, teacher review" width="100%">
 
 ## Getting started
 
