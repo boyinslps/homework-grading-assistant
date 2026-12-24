@@ -1,6 +1,5 @@
 """作品轉作品包：影片（ffmpeg，沒有 ffprobe）與文字報告。本模組不讀對照表，姓名由呼叫者傳入。"""
 import math
-import os
 import re
 import shutil
 import subprocess
@@ -9,9 +8,8 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
 from . import redact, store
-from .common import AssessorError, write_bytes
+from .common import AssessorError, find_ffmpeg, write_bytes
 
-DEFAULT_FFMPEG = r"C:\Users\Roki\tools\ffmpeg\bin\ffmpeg.exe"
 MAX_FRAMES = 24
 LONG_SIDE = 768
 SCENE_THRESHOLD = 0.02   # 白底換字幕的 scene 分數只有 0.02～0.05
@@ -34,11 +32,9 @@ def set_transcriber(func):
 # ---------- ffmpeg ----------
 
 def ffmpeg_path() -> str:
-    p = os.environ.get("ASSESSOR_FFMPEG") or DEFAULT_FFMPEG
-    if not Path(p).is_file():
-        p = shutil.which("ffmpeg")
+    p = find_ffmpeg()
     if not p:
-        raise AssessorError("找不到 ffmpeg，請設定 ASSESSOR_FFMPEG")
+        raise AssessorError("找不到 ffmpeg，請安裝後重開，或設定 ASSESSOR_FFMPEG")
     return p
 
 

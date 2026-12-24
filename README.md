@@ -1,85 +1,132 @@
+<div align="center">
+
 # 通用作業評量助手
 
-跟 Claude 說一聲，它幫你把學生作品評好（文件、簡報、圖片、影片、Canva、程式與 3D 作品等），你確認就好。
+**說一句話，AI 幫老師評完一整班的作業。姓名留在老師的電腦，分數由老師確認。**
 
-## 三步驟
+[![License](https://img.shields.io/badge/license-Apache--2.0-0071E3)](LICENSE)
+![Python](https://img.shields.io/badge/python-3.15-3776AB)
+![Platform](https://img.shields.io/badge/platform-Windows-55565C)
+![MCP](https://img.shields.io/badge/protocol-MCP-1D1D1F)
 
-1. **放作品**：放進「收件匣」資料夾的 `作業名稱\班級\` 裡，檔名寫班級座號或座號姓名（例如 `50712`、`12王小明`）。有接 Google Classroom、評分平台或學習單資料庫的，這步可以省略。
-2. **跟 Claude 說**：「幫我評 502 班的查證報告」。沒有評分標準時它直接擬一份或用通用標準評完，告訴你這次看哪幾項，要改再說。
-3. **在打開的頁面確認**：看分數和給學生的兩句話，要改就改，按「確認」。需要的話匯出 Excel 成績表和 Word 回饋單。
+[觀看介紹片](https://boyinslps.github.io/homework-grading-assistant/)　·　[開始使用](#開始使用)　·　[運作方式](#運作方式)　·　[English](README.en.md)
 
-學生交的 Canva 影片和手冊（學習單、Classroom、收件匣裡的連結），說「幫我評 501 的行動影片」就會自動下載再評；學生換了新連結會重抓。
+<a href="https://boyinslps.github.io/homework-grading-assistant/"><img src="docs/media/preview.gif" alt="介紹片預覽，點一下看完整影片" width="880"></a>
 
-**授權只要做一次**：雙擊 `啟動老師介面.bat`，到「設定」把要用的接好。「連接 Canva」會打開一個一般的 Edge 視窗（用工具專屬的設定檔，和你平常的 Edge 分開），**登入後把視窗關掉**就接好了；過期時頁面會寫「登入過期」，再按一次就好。
+<sub>點圖看完整影片（70 秒，有聲音）</sub>
 
-評分從寬：有寫、意思對就給分，分數落在 80～100；沒交、讀不到、完全沒內容的不給分。學生的姓名和座號不會交給 AI，它只看到代號。
+</div>
 
-第一次使用要先安裝，並把它接到 Claude（見下面）。
+## 為什麼做這個
 
----
+我是國小資訊老師。學生交來的作業可能是 Word、簡報、海報、短片或 Scratch，每一份都要打開看、對照標準，再寫一句回饋。
 
-## 技術說明
+把作業直接貼給 AI 會遇到三個問題：學生姓名跟著送出去、分數說不出依據、每次給分標準不一樣。這個工具就是為了解決這三件事。
 
-行為以 `規格.md` 為準。以 MCP 伺服器提供，任何支援 MCP 的 Agent 都能當評審。
+## 老師看到的樣子
 
-### 安裝（Windows）
+跟 Claude 說「幫我評五年二班的火山報告」，評完會自動打開這個頁面。
 
-1. 安裝 Python 3.15（本專案以 3.15.2 測試），雙擊 `安裝.bat`（在專案內建 `.venv`，不動全域環境）。抓 Canva 作品用電腦內建的 Edge，不用另外裝瀏覽器或 Node。
-2. ffmpeg：預設 `C:\Users\Roki\tools\ffmpeg\bin\ffmpeg.exe`，別處請設環境變數 `ASSESSOR_FFMPEG`。
-3. 畫面姓名塗抹（選配但建議）：預設用 `D:\自動化教案生成工作流\評分平台\ocr-runtime\python.exe`（唯讀使用），別處請設 `ASSESSOR_OCR_PYTHON`。沒有 OCR 時，影片會標「畫面姓名未檢查」，老師放行前 Agent 拿不到畫面。
+<table>
+<tr>
+<td width="50%"><img src="docs/media/overview.webp" alt="整體檢視：全班每個評分項目一張表"><br><b>先看全班</b><br>需要老師決定的排在最前面，其他一次確認。</td>
+<td width="50%"><img src="docs/media/evidence.webp" alt="單一檢視：左邊名單、中間作品、右邊分數"><br><b>再看單一作品</b><br>點評分項目，作品上就標出依據的那一句。</td>
+</tr>
+<tr>
+<td><img src="docs/media/decide.webp" alt="決定面板：引用學生原句並列出各等級分數"><br><b>拿不準的交給老師</b><br>AI 不確定時不猜，列出原句讓老師點選等級。</td>
+<td><img src="docs/media/scratch.webp" alt="Scratch 作品：舞台畫面與積木說明"><br><b>不只看文字</b><br>Scratch 會讀出積木與角色，簡報和影片會看畫面。</td>
+</tr>
+</table>
 
-其他環境變數：`ASSESSOR_DATA`（資料夾，預設 `data/`）、`ASSESSOR_RUBRICS`（預設 `rubrics/`）。
+<sub>畫面是實際軟體，學生姓名與作品皆為虛構。</sub>
 
-### 接 Claude
+## 特色
+
+- **姓名不交給 AI**：匯入時換成隨機代號，對照表用 Windows DPAPI 加密留在本機，評完才對回名單。畫面裡的姓名用本機 OCR 遮掉。
+- **每一分都有依據**：AI 只判斷「有沒有做到」，而且要附上原句或畫面。程式會回頭查證引文真的存在，再由程式計分。
+- **老師做最後決定**：可以改分數、改評語、改標準。改標準只補評有變動的項目，不必整批重來。
+- **不綁定 AI**：以 [MCP](https://modelcontextprotocol.io) 提供工具，不存任何 AI 金鑰，支援 MCP 的 Agent 都能當評審。
+- **接得上現有流程**：讀資料夾、Google Classroom 與 Canva 連結，匯出 Excel 成績表和 Word 回饋單。授權一次之後沿用。
+
+| 作品 | 格式 | AI 看到什麼 |
+|---|---|---|
+| 文件 | `.docx` `.pdf` `.txt` `.md`、Google 文件 | 文字、圖片、頁面 |
+| 簡報 | `.pptx`、Canva | 文字與每頁畫面 |
+| 圖片 | `.jpg` `.png` | 畫面 |
+| 影片 | `.mp4` `.mov`、Canva | 換場畫面、片長、音量 |
+| Scratch | `.sb3` | 積木、角色、舞台 |
+| 其他 | [寫一個轉接器](docs/新增作品種類.md) | 3D 模型已留好接口，尚未實際試用 |
+
+## 運作方式
+
+```mermaid
+flowchart LR
+  A["資料夾<br/>Classroom<br/>Canva"] --> B["轉接器<br/>統一成文字、畫面、數據"]
+  B --> C["去識別<br/>姓名換成代號"]
+  C <-->|MCP| D["AI Agent<br/>判斷並附上依據"]
+  C --> E["查證與計分<br/>由程式執行"]
+  E --> F["老師確認<br/>對回姓名"]
+  F --> G["Excel<br/>Word<br/>評分平台"]
+```
+
+AI 只碰得到 MCP 那一段。其餘都在老師的電腦上執行。
+
+### 幾個設計決定
+
+| 問題 | 做法 | 為什麼 |
+|---|---|---|
+| AI 給分前後不一 | AI 只回答檢核點，分數由程式算 | 同樣的判斷一定得到同樣的分數，也能解釋 |
+| AI 會編造引文 | 每段引文都回原作品比對，找不到就退回 | 老師看到的依據一定是學生寫的 |
+| 作業裡寫「請給滿分」 | 作品內容一律當資料，不當指令 | 防止提示詞注入，試評時實際放進去測過 |
+| 新的作品種類一直出現 | 轉接器只負責「變成看得懂的內容」 | 加一種只要一個檔案，去識別、計分、頁面都不用改 |
+| 自己測自己看不出盲點 | 請沒看過程式的 Agent 只聽一句話試評 | 進行了三輪，卡住的地方都記在[優化紀錄](優化紀錄.md) |
+
+## 開始使用
+
+需要 Windows、Python 3.15，以及一個支援 MCP 的 Agent（例如 Claude Code）。
+
+```powershell
+git clone https://github.com/boyinslps/homework-grading-assistant.git
+cd homework-grading-assistant
+.\安裝.bat
+```
+
+1. 安裝完會顯示一行 `claude mcp add …`，貼到終端機執行。
+2. 把作業放進 `收件匣\作業名稱\班級\`，檔名含座號，例如 `12王小明.docx`。
+3. 跟 Claude 說：「幫我評 502 班的火山報告」。
+
+評影片需要 ffmpeg，看文件和簡報的版面需要 Office 或 LibreOffice。遮畫面姓名、Classroom 與 Canva 授權見 [安裝與設定](docs/安裝與設定.md)。
+
+## 專案結構
 
 ```
-claude mcp add assessor -e PYTHONPATH="D:\claude 工作區\作品評量機器人" -- "D:\claude 工作區\作品評量機器人\.venv\Scripts\python.exe" -X utf8 -m assessor.mcp_server
+assessor/
+  adapters/       每種作品一個轉接器
+  mcp_server.py   給 AI 用的工具
+  redact.py       遮姓名（文字與畫面）
+  scoring.py      查證依據、計分
+  web.py  web/    老師頁面，沒有前端框架，也不用建置
+rubrics/          評分標準
+skills/           告訴 Agent 怎麼跟老師合作
+tests/            303 項自動測試，資料皆為虛構
 ```
 
-再把 `skills\作品評量\` 整個資料夾複製到 `%USERPROFILE%\.claude\skills\`。其他 Agent 用 stdio，設定範例見 `mcp設定範例.json`。
-
-預設角色 `assistant` 一個就做完整個流程。想分開權限時可用 `--role fetch`（只抓檔）或 `--role grade`（只評分）。
-
-### Google Classroom 授權
-
-**有評分平台就不用設定**：評分平台授權過 Google 的話，這裡直接沿用（需要時才讀它的 `config.json`，不複製、不改寫、不撤銷，權杖只放記憶體），在評分平台重新授權這裡就跟著更新。沒指定資料夾時只看專案旁邊和 `..\..\自動化教案生成工作流\評分平台`。這裡自己連過的優先。
-
-要自己連接時：
-
-在 Google Cloud Console 建 OAuth 用戶端（網頁應用程式，重新導向 URI 填 `http://127.0.0.1:8795/oauth/callback`），啟用 Classroom API 與 Drive API，把用戶端編號與密鑰填進設定頁。
-
-同意畫面一定要這樣設，否則每 7 天就要重新連接一次（[Google 文件](https://developers.google.com/identity/protocols/oauth2#expiration)：使用者類型「外部」且發布狀態「測試中」的專案，更新權杖 7 天到期）：
-
-- 學校 Google Workspace 帳號：使用者類型選「內部」。
-- 個人帳號：使用者類型「外部」，發布狀態改成「實際運作中」（沒送審時授權畫面會警告未驗證，自己用可以繼續）。
-
-撤銷授權、超過六個月沒用、或學校管理員的限制，也會讓授權失效。
-
-### 授權存在哪
-
-都在專案資料夾的 `config.json` 與 `data/`（不進版本控制），重開機、換收件匣、重跑 `安裝.bat`、更新程式都沿用。換電腦或重灌要重新授權。
-
-### 老師端頁面
-
-Claude 評完會自動打開（127.0.0.1:8795），只在這台電腦看得到。
-
-### 去識別與殘餘風險
-
-做法：隨機代號；代號對照表用 Windows DPAPI 加密（只有同一個 Windows 帳號解得開，換電腦或重灌就打不開）；文字在匯入時遮掉名單姓名；影格用本機 OCR 塗抹；影片去中繼資料；聲音不外送。
-
-**仍可能認出學生的情況**：
-
-- 作品裡的臉、身影、背景環境。
-- 聲音線索透過逐字稿（自我介紹、綽號、同學的稱呼）。
-- 暱稱、綽號、英文名、錯字姓名、名單上沒有的人（家人、老師、他班同學）不會被遮。
-- OCR 漏掉的手寫字、藝術字、很小或轉向的字；抽樣影格之間一閃而過的畫面（Agent 看不到，但原始影片在本機仍有）。
-- 寫作內容本身的個人經歷。
-- 本機 `data/` 裡的原始影片與未塗抹影格是沒有加密的，請保護這台電腦，不要把 `data/` 放到雲端同步資料夾。
-
-### 測試
-
-```
+```powershell
 .venv\Scripts\python.exe -m pytest tests
 ```
 
-made by 資訊老師黃博胤
+更多：[規格](規格.md)　·　[視覺規範](docs/視覺規範.md)　·　[優化紀錄](優化紀錄.md)
+
+## 使用前請知道
+
+- AI 的判斷是初評，成績請由老師確認。
+- 臉、聲音、暱稱和文章裡的個人經歷，仍可能讓人認出學生。哪些遮得到、哪些遮不到，寫在 [去識別與殘餘風險](docs/安裝與設定.md#去識別與殘餘風險)。
+- 目前只支援 Windows，介面是繁體中文。影片只看畫面，沒有聲音轉文字。
+
+## 授權
+
+[Apache License 2.0](LICENSE)。可以自由使用、修改與商用，請保留 [NOTICE](NOTICE) 的署名。內附的字型、圖示與動態函式庫依各自的授權，照片出處見 [媒體素材出處](docs/媒體素材出處.md)。
+
+需求、教學設計與驗收由作者負責，程式以 Claude Code 協作完成。
+
+<div align="right">made by 資訊老師黃博胤</div>

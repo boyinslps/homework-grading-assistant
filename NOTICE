@@ -1,0 +1,10 @@
+通用作業評量助手 (Homework Grading Assistant)
+Copyright 2026 資訊老師黃博胤 (made by 資訊老師黃博胤)
+
+This product includes third-party components under their own licenses:
+- Motion 15.0.3 (MIT)               assessor/web/vendor/LICENSE-motion.txt
+- Lucide icons (ISC)                assessor/web/icons/LICENSE-lucide.txt
+- Inter (SIL OFL 1.1)               assessor/web/fonts/LICENSE-Inter.txt
+- Noto Sans TC (SIL OFL 1.1)        assessor/web/fonts/LICENSE-NotoSansTC.txt
+
+The sample works shown in docs/media are fictional. See docs/媒體素材出處.md.

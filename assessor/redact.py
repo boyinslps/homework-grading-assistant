@@ -9,9 +9,10 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .common import ROOT
+
 NAME_MARK = "〔姓名〕"
 COMPOUND = ("歐陽", "司馬", "上官", "諸葛", "司徒", "皇甫", "張簡", "范姜", "端木", "公孫", "夏侯", "令狐")
-DEFAULT_OCR_PYTHON = r"D:\自動化教案生成工作流\評分平台\ocr-runtime\python.exe"
 _GAP = r"[\s　​·•‧・]*"
 _NUM = r"[0-9０-９一二三四五六七八九十]{1,3}"
 _PATTERNS = [
@@ -60,12 +61,22 @@ def mask(text: str, names, extra=()) -> str:
 
 
 def ocr_python() -> Path:
-    return Path(os.environ.get("ASSESSOR_OCR_PYTHON") or DEFAULT_OCR_PYTHON)
+    """OCR 環境的 python：先看環境變數，再看 安裝OCR.bat 建的 ocr-runtime，最後沿用評分平台的。"""
+    given = os.environ.get("ASSESSOR_OCR_PYTHON")
+    if given:
+        return Path(given)
+    own = ROOT / "ocr-runtime" / "Scripts" / "python.exe"
+    if own.is_file():
+        return own
+    from . import connections   # 用到才載入，避免互相 import
+    platform = connections.platform_dir()
+    return platform / "ocr-runtime" / "python.exe" if platform else own
 
 
 def ocr_available() -> bool:
     py = ocr_python()
-    models = py.parent / "Lib" / "site-packages" / "rapidocr" / "models"
+    home = py.parent.parent if py.parent.name.lower() == "scripts" else py.parent
+    models = home / "Lib" / "site-packages" / "rapidocr" / "models"
     # 模型不齊時 RapidOCR 會下載到那個資料夾；我們只唯讀使用，所以直接當作不可用。
     return py.is_file() and any(models.glob("*det*.onnx")) and any(models.glob("*rec*.onnx"))
 

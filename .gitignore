@@ -5,6 +5,7 @@ data/
 config.json
 # 執行環境
 .venv/
+ocr-runtime/
 __pycache__/
 *.pyc
 .pytest_cache/

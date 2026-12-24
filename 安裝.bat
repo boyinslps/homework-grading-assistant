@@ -6,7 +6,12 @@ if not exist .venv\Scripts\python.exe (
 )
 .venv\Scripts\python.exe -m pip install -r requirements.txt || goto fail
 echo.
-echo 安裝完成。MCP 設定方式見 README.md
+echo 安裝完成。
+echo.
+echo 接到 Claude Code：在終端機貼上這一行
+echo claude mcp add assessor -e PYTHONPATH="%CD%" -- "%CD%\.venv\Scripts\python.exe" -X utf8 -m assessor.mcp_server
+echo.
+echo 其他 Agent 的設定方式見 docs\安裝與設定.md
 pause
 exit /b 0
 :fail

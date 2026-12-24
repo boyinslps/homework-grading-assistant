@@ -6,14 +6,14 @@
 檔名以 _ 開頭的模組和 check.py 不會被當成轉接器。
 """
 import importlib
-import os
 import pkgutil
 import re
-import shutil
 import time
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from ..common import find_ffmpeg
 
 VIEWS = ("text", "pages", "video", "gallery")
 # 共用程式一定會算的數據，任何種類的規準都能用
@@ -97,8 +97,7 @@ class Context:
     def __init__(self, tmp: Path, timeout: float = 600.0, hosts: tuple = ()):
         self.tmp, self.timeout, self.hosts = Path(tmp), timeout, tuple(hosts)
         self._end = time.monotonic() + timeout
-        path = os.environ.get("ASSESSOR_FFMPEG") or r"C:\Users\Roki\tools\ffmpeg\bin\ffmpeg.exe"
-        self.ffmpeg = path if Path(path).is_file() else shutil.which("ffmpeg")
+        self.ffmpeg = find_ffmpeg()
 
     def remaining(self) -> float:
         return max(1.0, self._end - time.monotonic())

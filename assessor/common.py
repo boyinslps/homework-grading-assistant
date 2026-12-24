@@ -3,6 +3,7 @@ import json
 import msvcrt
 import os
 import re
+import shutil
 import tempfile
 import time
 from contextlib import contextmanager
@@ -16,6 +17,15 @@ FRAME_RE = re.compile(r"f\d{2}")
 
 class AssessorError(Exception):
     """訊息可以原樣給 Agent 看：不可放姓名、座號、班級、檔名、路徑、網址或使用者輸入。"""
+
+
+def find_ffmpeg() -> str | None:
+    """環境變數 → PATH → 使用者資料夾的 tools\\ffmpeg；都沒有回傳 None。"""
+    home = Path.home() / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe"
+    for p in (os.environ.get("ASSESSOR_FFMPEG"), shutil.which("ffmpeg"), str(home)):
+        if p and Path(p).is_file():
+            return p
+    return None
 
 
 def data_root() -> Path:

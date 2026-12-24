@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .common import ROOT, AssessorError
 
-PROJECT = "pcclass-94300"
+PROJECT = os.environ.get("ASSESSOR_FIREBASE_PROJECT") or "pcclass-94300"   # 預設是作者的學習單資料庫
 DOCS_URL = "https://firestore.googleapis.com/v1/projects/%s/databases/(default)/documents" % PROJECT
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 SCOPE = "https://www.googleapis.com/auth/datastore"

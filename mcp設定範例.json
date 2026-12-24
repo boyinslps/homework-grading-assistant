@@ -1,9 +1,9 @@
 {
   "mcpServers": {
     "assessor": {
-      "command": "D:\\claude 工作區\\作品評量機器人\\.venv\\Scripts\\python.exe",
+      "command": "C:\\你放的位置\\homework-grading-assistant\\.venv\\Scripts\\python.exe",
       "args": ["-X", "utf8", "-m", "assessor.mcp_server"],
-      "env": {"PYTHONPATH": "D:\\claude 工作區\\作品評量機器人"}
+      "env": {"PYTHONPATH": "C:\\你放的位置\\homework-grading-assistant"}
     }
   }
 }
