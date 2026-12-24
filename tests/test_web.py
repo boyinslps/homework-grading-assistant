@@ -288,6 +288,22 @@ def test_settings_and_rubric_routes_use_colleague_modules(client, monkeypatch, r
     assert calls == ["D:\\平台", ("t-report", {"items": []})]
 
 
+def test_canva_routes(client, monkeypatch):
+    calls, state = [], ["none"]
+    conn = types.ModuleType("assessor.connections")
+    conn.canva_connect = lambda: calls.append("connect")
+    conn.canva_disconnect = lambda: calls.append("disconnect")
+    conn.canva_state = lambda: state[0]
+    monkeypatch.setitem(sys.modules, "assessor.connections", conn)
+    client.ok("/api/canva_connect", {})
+    for state[0] in ("connecting", "ok", "expired", "none"):
+        assert json.loads(client.get("/api/canva_state")[2]) == {"state": state[0]}
+    client.ok("/api/canva_disconnect", {})
+    assert calls == ["connect", "disconnect"]
+    assert client.get("/api/canva_state", token=False)[0] == 403
+    assert client.post("/api/canva_disconnect", {}, **{"X-Token": "x"})[0] == 403
+
+
 def test_page_words(client):
     page = client.get("/", token=False)[2].decode() + client.get("/app.js", token=False)[2].decode()
     strings = re.findall(r'"([^"\n]*[一-鿿][^"\n]*)"|`([^`\n]*[一-鿿][^`\n]*)`', page.split("const plain", 1)[1])

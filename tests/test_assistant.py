@@ -13,7 +13,7 @@ from assessor import api, store
 from assessor.common import ROOT, data_root
 
 NAMES = ["王測明", "林虛擬花", "陳示範安", "張假想樂", "李模擬星", "吳樣本晴", "黃虛構宇", "周測試恩", "許假名涵", "鄭範例翔"]
-TOOLS = ["draft_rubric", "fetch_list", "fetch_report_problem", "fetch_submit_url", "find_homework",
+TOOLS = ["draft_rubric", "fetch_class_works", "fetch_list", "fetch_report_problem", "fetch_submit_url", "find_homework",
          "get_frames", "grading_status", "next_works", "open_teacher_page", "prepare_grading", "send_to_platform",
          "submit_judgements"]
 

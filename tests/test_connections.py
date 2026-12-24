@@ -1,11 +1,12 @@
 """設定與 Google 授權：假的本機 Google。"""
 import json
+import subprocess
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
 from assessor import connections, sources
-from assessor.common import AssessorError
+from assessor.common import ROOT, AssessorError
 
 from google_fake import REFRESH, SECRET, Fake
 
@@ -85,3 +86,54 @@ def test_settings_keep_existing_keys(fake, tmp_path):
         connections.set_firebase_key(str(bad))
     with pytest.raises(AssessorError):
         connections.set_folder("相對路徑")
+
+
+def test_google_expired_login_is_not_reported_as_never_connected(fake, monkeypatch):
+    connections.set_google_client("fake-client", SECRET)
+    authorize()
+    connections._update(lambda d: d["token"].update(expires=0))
+    monkeypatch.setattr(fake, "post", lambda path, body: ({"error": "invalid_grant"}, 400))
+    google = connections.status()["google"]
+    assert google["expired"] and not google["connected"] and google["client_set"]
+    with pytest.raises(AssessorError, match="重新連接"):
+        connections.access_token()
+    monkeypatch.undo()
+
+
+def test_temporary_google_error_is_not_expiry(fake, monkeypatch):
+    connections.set_google_client("fake-client", SECRET)
+    authorize()
+    connections._update(lambda d: d["token"].update(expires=0))
+    monkeypatch.setattr(fake, "post", lambda path, body: ({}, 503))
+    google = connections.status()["google"]
+    assert google["connected"] and not google["expired"]
+
+
+def test_settings_survive_folder_change_and_say_when_files_moved(fake, tmp_path, monkeypatch):
+    key = tmp_path / "key.json"
+    key.write_text(json.dumps({"client_email": "a@b.c", "private_key": "虛構"}), "utf-8")
+    platform = tmp_path / "平台"
+    platform.mkdir()
+    (platform / "server.py").write_text("", "utf-8")
+    monkeypatch.chdir(tmp_path)
+    connections.set_firebase_key("key.json")          # 存成完整位置
+    connections.set_platform_dir(str(platform))
+    connections.set_folder(str(tmp_path / "新的工作資料夾"))
+    monkeypatch.chdir(tmp_path.parent)
+    status = connections.status()
+    assert status["firebase"] == {"ready": True, "path": str(key), "missing": False}
+    assert status["platform"]["dir"] == str(platform) and not status["platform"]["missing"]
+    key.rename(tmp_path / "搬走.json")
+    (platform / "server.py").unlink()
+    platform.rmdir()
+    status = connections.status()
+    assert status["firebase"]["missing"] and status["platform"]["missing"]
+
+
+def test_update_cannot_touch_settings_or_data():
+    """config.json 與 data 不在版本控制裡，git merge 不會動到。"""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8").stdout
+
+    assert not git("ls-files", "config.json", "data").strip()
+    assert git("check-ignore", "config.json", "data/canva.json").split() == ["config.json", "data/canva.json"]

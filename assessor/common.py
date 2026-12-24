@@ -91,6 +91,34 @@ def read_json(path: Path, default=None):
 
 
 @contextmanager
+def try_lock(path: Path, wait: float = 0.0):
+    """拿得到鎖給 True，別的程序拿著給 False（最多等 wait 秒）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as f:
+        end, got = time.monotonic() + wait, False
+        while not got:
+            f.seek(0)
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                got = True
+            except OSError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.05)
+        try:
+            yield got
+        finally:
+            if got:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def is_locked(path: Path) -> bool:
+    with try_lock(path) as got:
+        return not got
+
+
+@contextmanager
 def locked(path: Path, timeout: float = 120.0):
     """跨程序鎖（程序死掉時 Windows 會自動釋放）。同一執行緒不可重複取同一把鎖。"""
     path.parent.mkdir(parents=True, exist_ok=True)

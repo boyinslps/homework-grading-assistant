@@ -1413,6 +1413,11 @@ async function rubricPage() {
 // ---------- 設定 ----------
 
 const NEXT_STEP = { classroom: "還沒接", platform: "還沒接", firebase: "還沒接" };
+// 還沒接的時候，一句話說少了什麼
+const WITHOUT = { classroom: "讀不到 Classroom 作業和雲端硬碟檔案", platform: "讀不到評分平台的作業，成績也送不過去",
+  firebase: "讀不到學習單，也抓不到裡面的學生作品", canva: "抓不到學生的影片和手冊" };
+const LOST = { platform: "找不到資料夾，可能被移走或改名", firebase: "找不到金鑰檔，可能被移走或改名" };
+const unmet = (id, text) => h("span", { class: "dim" }, `${text}：${WITHOUT[id]}`);
 
 async function settingsPage(main) {
   const here = location.hash;
@@ -1424,7 +1429,8 @@ async function settingsPage(main) {
   if (location.hash !== here) return;  // 等的時候老師已經換頁了
   const src = Object.fromEntries(v.sources.map((x) => [x.id, x]));
   const detail = (id) => (v.detail[id] && typeof v.detail[id] === "object" ? v.detail[id] : {});
-  const status = (id) => h("span", { class: "dim" }, src[id] ? (src[id].ready ? "已接好" : NEXT_STEP[id] || "還沒接好") : "還不能用");
+  const status = (id) => detail(id).missing ? h("span", { class: "dim" }, LOST[id])
+    : src[id] && src[id].ready ? h("span", { class: "dim" }, "已接好") : unmet(id, src[id] ? NEXT_STEP[id] || "還沒接好" : "還不能用");
   const redraw = async (message) => { S.overview = await call("/api/overview"); await settingsPage(main); return message; };
   const pathRow = (label, value, path, okText) => {
     const input = h("input", { class: "path", value: value || "", "aria-label": label });
@@ -1436,6 +1442,7 @@ async function settingsPage(main) {
   };
   // 不常改的欄位收在「換一個…」底下，還沒接好就直接打開
   const fold = (summary, open, ...rows) => h("div", { class: "frow" }, h("details", { class: "full", open }, h("summary", null, summary), rows));
+  const expired = detail("google").expired;
   const google = detail("google").connected || (src.classroom && src.classroom.ready);
   const platformDir = detail("platform").dir || "";
   const firebasePath = detail("firebase").path || "";
@@ -1450,14 +1457,16 @@ async function settingsPage(main) {
     ...group("收件匣資料夾", frow(h("span", { class: "dim", title: "照「作業／班級」放檔案，檔名含座號" }, v.folder || ""),
       action("打開資料夾", async () => { const r = await call("/api/open_folder", {}); return "已打開 " + r.folder; })),
       fold("換一個資料夾", false, pathRow("資料夾位置", v.folder, "/api/set_folder", "改用這個資料夾"))),
-    ...group("Google Classroom", frow(google ? (detail("google").account || "已接好") : status("classroom"),
-      google ? action("中斷連接", async () => {
+    ...group("Google Classroom", frow(expired ? h("span", { class: "dim" }, "登入過期") : google ? (detail("google").account || "已接好") : status("classroom"),
+      expired ? action("重新連接 Google", connect) : null,
+      expired || google ? action("中斷連接", async () => {
         if (!(await ask("中斷 Google 連接", ["之後要讀 Classroom 作業，得重新連接。"], "中斷"))) return "";
         await call("/api/google_disconnect", {});
         return redraw("已中斷");
       }) : action("連接 Google", connect)),
-      google ? null : fold(detail("google").client_set ? "換一組欄位" : "第一次要先填兩個欄位", !detail("google").client_set,
+      google && !expired ? null : fold(detail("google").client_set ? "換一組欄位" : "第一次要先填兩個欄位", !detail("google").client_set,
         frow("用戶端編號", clientId), frow("用戶端密鑰", secret))),
+    canvaCard((detail("canva").state) || "none"),
     ...group("評分平台", frow(platformDir ? h("span", { class: "dim" }, detail("platform").running ? "已接好" : "已接好，讀作業前先開啟評分平台") : status("platform")),
       fold(platformDir ? "換一個資料夾" : "指定評分平台資料夾", !platformDir, pathRow("評分平台位置", platformDir, "/api/set_platform", "連接"))),
     ...group("學習單資料庫", frow(status("firebase")),
@@ -1465,6 +1474,41 @@ async function settingsPage(main) {
   ];
   formPage(main, "", [links, kindsCard(v),
     group("手動加作品", h("div", { class: "frow" }, h("details", { class: "full" }, h("summary", null, "平常跟 Claude 說就好"), manualCards())))]);
+}
+
+const CANVA_TEXT = { ok: "已接好", expired: "登入過期", connecting: "請在打開的視窗登入" };
+
+// 只換自己這一塊，老師正在填的其他欄位不受影響
+function canvaCard(first) {
+  const box = h("div");
+  const draw = (state) => {
+    const connect = action("連接 Canva", async () => {
+      await call("/api/canva_connect", {});
+      draw("connecting");
+      return "";
+    });
+    const drop = action("中斷連接", async () => {
+      if (!(await ask("中斷 Canva 連接", ["之後要抓學生的 Canva 作品，得重新登入。"], "中斷"))) return "";
+      await call("/api/canva_disconnect", {});
+      draw("none");
+      return "已中斷";
+    });
+    const buttons = state === "connecting" ? [button("連接中", null, { disabled: true })]
+      : state === "ok" ? [drop] : state === "expired" ? [connect, drop] : [connect];
+    const text = state === "none" ? unmet("canva", "還沒接") : h("span", { class: "dim" }, CANVA_TEXT[state]);
+    box.replaceChildren(...group("Canva", frow(text, ...buttons)).filter(Boolean));
+    if (state === "connecting") setTimeout(watch, 1500);
+  };
+  const watch = async () => {
+    if (!box.isConnected) return;
+    let state = "connecting";
+    try { state = (await call("/api/canva_state")).state; } catch (e) { /* 下一次再試 */ }
+    if (state === "connecting") { setTimeout(watch, 1500); return; }
+    draw(state);
+    say(state === "ok" ? "Canva 已接好" : "沒有完成登入");
+  };
+  draw(first);
+  return box;
 }
 
 function kindsCard(v) {

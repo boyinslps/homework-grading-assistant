@@ -8,12 +8,16 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
+import subprocess
+import sys
 import time
 import urllib.parse
 from pathlib import Path
 
 from . import sources
-from .common import ROOT, AssessorError, data_root, locked, write_bytes, write_json
+from .common import (ROOT, AssessorError, data_root, is_locked, locked, read_json, try_lock, write_bytes,
+                     write_json)
 from .dpapi import crypt
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -104,6 +108,7 @@ def set_firebase_key(path) -> dict:
     value = str(path or "").strip().strip('"')
     if value:
         try:
+            value = str(Path(value).resolve())  # 存完整位置，從哪裡啟動都找得到
             key = json.loads(Path(value).read_text("utf-8-sig"))
             if not key["client_email"] or not key["private_key"]:
                 raise ValueError
@@ -183,10 +188,10 @@ def google_auth_url() -> str:
         "code_challenge": challenge.decode("ascii"), "code_challenge_method": "S256"})
 
 
-def _post(url, fields) -> tuple[int, dict]:
+def _post(url, fields, timeout=60) -> tuple[int, dict]:
     try:
         code, data = sources._http("POST", url, {"Content-Type": "application/x-www-form-urlencoded"},
-                                   urllib.parse.urlencode(fields).encode("ascii"))
+                                   urllib.parse.urlencode(fields).encode("ascii"), timeout)
     except OSError:
         raise AssessorError("連不上 Google，請檢查網路") from None
     return code, data if isinstance(data, dict) else {}
@@ -219,15 +224,16 @@ def google_callback(params: dict) -> dict:
         account = str(about["user"]["emailAddress"])
     except (OSError, KeyError, TypeError):
         pass
-    _update(lambda x: x.update(token=token, account=account))
+    _update(lambda x: (x.pop("expired", None), x.update(token=token, account=account)))
     return status()
 
 
 def google_connected() -> bool:
-    return bool((_secrets().get("token") or {}).get("refresh"))
+    d = _secrets()
+    return bool((d.get("token") or {}).get("refresh")) and not d.get("expired")
 
 
-def access_token() -> str:
+def access_token(timeout=60) -> str:
     """過期前自動更新。"""
     d = _secrets()
     token = d.get("token") or {}
@@ -236,9 +242,12 @@ def access_token() -> str:
     if token.get("access") and token.get("expires", 0) > time.time() + 90:
         return token["access"]
     code, data = _post(TOKEN_URL, {"grant_type": "refresh_token", "refresh_token": token["refresh"],
-                                   "client_id": d.get("client_id", ""), "client_secret": d.get("client_secret", "")})
+                                   "client_id": d.get("client_id", ""), "client_secret": d.get("client_secret", "")}, timeout)
     if code != 200 or not data.get("access_token"):
-        raise AssessorError("Google 授權過期了，請到設定重新按「連接 Google」")
+        if data.get("error") == "invalid_grant":  # 過期或被撤銷；其他錯誤可能只是暫時的
+            _update(lambda x: x.update(expired=True))
+            raise AssessorError("Google 登入過期了，請到設定頁按「重新連接 Google」")
+        raise AssessorError("Google 暫時沒有回應，請稍後再試")
     token.update(access=data["access_token"], expires=time.time() + int(data.get("expires_in") or 3600))
     _update(lambda x: x.update(token=token))
     return token["access"]
@@ -253,7 +262,7 @@ def google_disconnect() -> dict:
             pass  # 撤銷失敗仍清掉本機權杖
 
     def change(d):
-        for key in ("token", "account", "pending"):
+        for key in ("token", "account", "pending", "expired"):
             d.pop(key, None)
 
     _update(change)
@@ -265,14 +274,103 @@ def _mask_account(email: str) -> str:
     return "…%s@%s" % (name[-3:], domain) if domain else ""
 
 
+# ---------- Canva（登入狀態留在專屬 Edge 設定檔；這裡只記「什麼時候接好、有沒有過期」） ----------
+
+_canva_window = None  # 這個程序開的登入視窗
+
+
+def canva_profile() -> Path:
+    return data_root() / "canva_profile"
+
+
+def canva_lock() -> Path:
+    """誰在用那個設定檔。"""
+    return data_root() / ".canva.lock"
+
+
+def canva_login_lock() -> Path:
+    return data_root() / ".canva_login.lock"
+
+
+def _canva_record() -> dict:
+    try:
+        data = read_json(data_root() / "canva.json", {})
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def canva_state() -> str:
+    """none 還沒接、connecting 登入視窗開著、ok 已接好、expired 登入過期。不開瀏覽器。"""
+    if (_canva_window and _canva_window.poll() is None) or is_locked(canva_login_lock()):
+        return "connecting"
+    record = _canva_record()
+    if record.get("expired_at"):
+        return "expired"
+    return "ok" if record.get("connected_at") else "none"
+
+
+def canva_mark_connected():
+    write_json(data_root() / "canva.json", {"connected_at": time.time()})
+
+
+def canva_mark_expired():
+    record = _canva_record()
+    if record.get("connected_at"):
+        write_json(data_root() / "canva.json", dict(record, expired_at=time.time()))
+
+
+def canva_connect():
+    """另開程序顯示登入視窗，馬上回來；做完狀態自己會變。"""
+    global _canva_window
+    if canva_state() == "connecting":
+        return
+    if is_locked(canva_lock()):
+        raise AssessorError("正在下載作品，下載完再連接")
+    canva_profile().mkdir(parents=True, exist_ok=True)
+    _canva_window = subprocess.Popen(
+        [sys.executable, "-X", "utf8", "-m", "assessor.canva"], cwd=str(ROOT),
+        env=dict(os.environ, PYTHONPATH=str(ROOT), ASSESSOR_DATA=str(data_root().resolve())),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def canva_disconnect():
+    """只刪工具自己的 Edge 設定檔。"""
+    if canva_state() == "connecting":
+        raise AssessorError("登入視窗還開著，先把它關掉")
+    with try_lock(canva_lock()) as free:
+        if not free:
+            raise AssessorError("正在下載作品，下載完再中斷")
+        profile = canva_profile()
+        if profile.exists():
+            if profile.is_symlink() or profile.is_junction() or profile.resolve().parent != data_root().resolve():
+                raise AssessorError("Canva 的資料夾位置不對，沒有刪除任何東西")
+            try:
+                shutil.rmtree(profile)
+            except OSError:
+                raise AssessorError("刪不掉，請把工具開的 Edge 視窗全部關掉再試") from None
+        (data_root() / "canva.json").unlink(missing_ok=True)
+
+
 def status() -> dict:
     d = _secrets()
+    token = d.get("token") or {}
+    if token.get("refresh") and not d.get("expired") and token.get("expires", 0) <= time.time():
+        try:
+            access_token(timeout=5)  # 順便發現登入是不是過期了
+        except AssessorError:
+            pass
+        d = _secrets()
     cfg, directory = config(), platform_dir()
     key = os.environ.get(sources.KEY_ENV) or cfg.get("firebase_key_path") or ""
     return {
         "folder": {"path": str(inbox()), "default": not (cfg.get("inbox_dir") or os.environ.get("ASSESSOR_INBOX"))},
-        "google": {"client_set": bool(d.get("client_id")), "connected": bool((d.get("token") or {}).get("refresh")),
+        "google": {"client_set": bool(d.get("client_id")), "connected": google_connected(),
+                   "expired": bool(d.get("expired")),
                    "account": _mask_account(d.get("account")), "redirect_uri": REDIRECT_URI},
-        "platform": {"dir": str(directory) if directory else "", "running": platform_running()},
-        "firebase": {"ready": firebase_ready(), "path": str(key)},
+        "platform": {"dir": str(directory) if directory else "", "running": platform_running(),
+                     "missing": bool(cfg.get("platform_dir")) and not directory},
+        "firebase": {"ready": firebase_ready(), "path": str(key), "missing": bool(key) and not Path(key).is_file()},
+        "canva": {"state": canva_state()},
     }

@@ -16,7 +16,7 @@ from .common import AssessorError
 NO_CLASS = "未分班"
 _HAN = "㐀-鿿"
 _NOT_NAME = re.compile("行動|作業|報告|查證|查核|文件|作品|學習|影片|簡報|封面|心得|海報|版|第|草稿|定稿|修改|完成|分享")
-SKIP_FILES = re.compile(r"^(~\$|\.)|^(desktop\.ini|thumbs\.db)$|\.(lnk|tmp|ini|db)$", re.I)
+SKIP_FILES = re.compile(r"^(~\$|\.)|^(desktop\.ini|thumbs\.db)$|\.(lnk|tmp|ini|db|part)$", re.I)
 _CN = {c: i for i, c in enumerate("零一二三四五六七八九")}
 
 
@@ -55,6 +55,33 @@ def find_class(text: str):
         if grade and cls:
             return "%d%02d" % (grade, cls), m.group(0)
     return None, ""
+
+
+CANVA_LINK = re.compile(r"https://(?:canva\.link|www\.canva\.com/design)/[A-Za-z0-9_\-/?=&%.]+")
+# 學習單裡交 Canva 作品的：代號 → (資料夾名稱, 要下載的格式)
+WORK_SHEETS = {"g4-L08": ("旅遊手冊", "pdf"), "g5-L12": ("行動影片", "mp4"), "g5-L12-fri": ("行動影片", "mp4")}
+
+
+def canva_links(answers: list[dict]) -> list[str]:
+    return CANVA_LINK.findall(" ".join(str(a.get("answer", "")) for a in answers))
+
+
+def default_sheets(class_name: str) -> list[str]:
+    return [s for s in WORK_SHEETS if s[1] == str(class_name)[:1]]
+
+
+def works_folder(class_name: str, sheet: str) -> Path:
+    """下載回來的作品放這裡。"""
+    title = WORK_SHEETS[sheet][0] if sheet in WORK_SHEETS else "作品 " + sheet
+    return connections.inbox() / ("%s %s" % (class_name, title))
+
+
+def works_file(class_name: str, sheet: str, seat) -> Path | None:
+    if not str(seat).isdigit():
+        return None
+    stem = "%s%02d" % (class_name, int(seat))
+    found = (works_folder(class_name, sheet) / (stem + ext) for ext in (".mp4", ".pdf"))
+    return next((p for p in found if p.is_file()), None)
 
 
 def canon_class(name) -> str:

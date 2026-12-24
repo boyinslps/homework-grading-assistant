@@ -239,6 +239,7 @@ def settings_view() -> dict:
         out["detail"] = status if isinstance(status, dict) else {}
     except Exception:  # noqa: BLE001
         pass
+    out["folder"] = str(folder_path())
     adapters = adapter_list()
     out["kinds"] = [{"name": a.name, "extensions": list(a.extensions)} for a in adapters]
     # 認得哪些連結照轉接器宣告的；有平台名就用平台名（canva → Canva），沒有就用種類名
@@ -685,6 +686,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(overview())
             if path == "/api/pulse":
                 return self._json({"stamp": pulse()})
+            if path == "/api/canva_state":
+                return self._json({"state": _need("connections", "canva_state")()})
             if path == "/api/settings":
                 return self._json(settings_view())
             if path == "/api/rubric":
@@ -874,6 +877,16 @@ def _google_disconnect(server, b):
     return {}
 
 
+def _canva_connect(server, b):
+    _need("connections", "canva_connect")()
+    return {}
+
+
+def _canva_disconnect(server, b):
+    _need("connections", "canva_disconnect")()
+    return {}
+
+
 def _rubric_update(server, b):
     changes = b.get("changes")
     if not isinstance(changes, dict):
@@ -893,7 +906,8 @@ def _to_platform(server, b):
 
 ACTIONS = {"/api/open_export": _open_export, "/api/open_folder": _open_folder, "/api/set_folder": _set_folder, "/api/set_platform": _set_platform,
            "/api/set_key": _set_key, "/api/google_connect": _google_connect,
-           "/api/google_disconnect": _google_disconnect, "/api/rubric_update": _rubric_update,
+           "/api/google_disconnect": _google_disconnect,
+           "/api/canva_connect": _canva_connect, "/api/canva_disconnect": _canva_disconnect, "/api/rubric_update": _rubric_update,
            "/api/rubric_assign": _rubric_assign,
            "/api/to_platform": _to_platform, "/api/create": _create, "/api/roster": _roster, "/api/links": _links, "/api/process": _process,
            "/api/release": _release, "/api/save": _save, "/api/confirm": _confirm,
