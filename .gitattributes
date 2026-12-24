@@ -1,0 +1,2 @@
+# 第三方成品照原樣取出，換行不轉換，雜湊才對得上
+assessor/web/vendor/* -text
