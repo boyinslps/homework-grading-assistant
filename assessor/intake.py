@@ -15,7 +15,7 @@ from .common import AssessorError
 
 NO_CLASS = "未分班"
 _HAN = "㐀-鿿"
-_NOT_NAME = re.compile("作業|報告|查證|查核|文件|作品|學習|影片|簡報|封面|心得|海報|版|第|草稿|定稿|修改|完成|分享")
+_NOT_NAME = re.compile("行動|作業|報告|查證|查核|文件|作品|學習|影片|簡報|封面|心得|海報|版|第|草稿|定稿|修改|完成|分享")
 SKIP_FILES = re.compile(r"^(~\$|\.)|^(desktop\.ini|thumbs\.db)$|\.(lnk|tmp|ini|db)$", re.I)
 _CN = {c: i for i, c in enumerate("零一二三四五六七八九")}
 
