@@ -90,6 +90,8 @@ def _check(url, headless, seconds) -> str:
                         if outside >= 5:
                             return "out"
                     page.wait_for_timeout(1000)
+                if outside >= 2:  # 電腦忙時看不滿五次，但最後一直停在登出畫面
+                    return "out"
             finally:
                 context.close()
     except Exception:  # noqa: BLE001
