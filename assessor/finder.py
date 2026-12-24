@@ -22,6 +22,7 @@ from .intake import NO_CLASS, canon_class, compact, find_class, nfkc, number, pa
 
 NAMES = {"folder": "指定資料夾", "classroom": "Google Classroom", "platform": "評分平台", "firebase": "學習單資料庫"}
 UNMATCHED = "認不出.bin"
+PENDING_LINKS = "待抓.bin"   # [{code, key, url, format}]，加密；網址不出這台電腦
 CACHE_SECONDS = 600
 DRAFT = "只有存檔"
 build = partial(_build.build, redact_now=False)   # 畫面塗抹交給 prepare 的背景執行緒
@@ -312,16 +313,23 @@ def _collect_classroom(item: dict, class_name: str):
         seen.add((person["class_name"], person["seat"]))
         infos, notes = [], [] if done else [DRAFT + "：Classroom 還沒按繳交"]
         files, links = list(sub["files"]), []
+        canva = None   # (學生交的連結, 要下載的網址)
         for url in sub["links"]:
-            url = fetch.expand_short(url)
-            if url is None:
+            long = fetch.expand_short(url)
+            if long is None:
                 notes.append(SHORT_FAILED)
+                canva = (url, url)   # 內建下載器用瀏覽器仍可能打得開
                 continue
+            if intake.CANVA_LINK.match(long):
+                canva = (url, long)
+            url = long
             found = adapters.match_link(url)
             if found and found[1].platform == "google":
                 files.append({"id": found[2]})
             else:
                 links.append(url)
+        if files and connections.google_drive_missing():
+            notes.append("沿用的授權沒有雲端硬碟讀取權限，附件讀不到；請到評分平台重新授權")
         for f in files:
             try:
                 infos.append(classroom.file_info(f["id"]))
@@ -346,10 +354,13 @@ def _collect_classroom(item: dict, class_name: str):
                     problems.append(why)
             return {"files": files, "pictures": pictures, "texts": body, "notes": problems}
 
-        only_link = design[0] if design and not infos and not sub["texts"] else None
-        if design and not only_link:
+        only_link = None
+        if design and not infos and not sub["texts"]:
+            only_link = canva[1] if canva and canva[1] in design else design[0]
+        if design and not only_link and not canva:
             notes.append(LINK_UNREAD)
-        units.append(dict(person, source="classroom", link=only_link, load=load, submitted_at=sub["updated"],
+        units.append(dict(person, source="classroom", link=only_link, canva=canva, load=load,
+                          submitted_at=sub["updated"],
                           fp=_digest([(i["id"], i.get("modifiedTime")) for i in infos], sub["texts"], sub["links"],
                                      done)))
     return units, list(accounts.values()) + roster, unmatched_names, []
@@ -399,12 +410,14 @@ def _folder_link(unit: dict):
     url = fetch.expand_short(found[-1])
     rest = intake.CANVA_LINK.sub("", re.sub(r"(?im)^(\[InternetShortcut\]|URL=).*$", lambda m: ""
                                             if m.group(1).startswith("[") else m.group(0)[4:], body))
-    if url and len(texts) == len(files) and not rest.strip():
+    only = len(texts) == len(files) and not rest.strip()
+    unit["canva"] = (found[-1], url or found[-1])
+    if url and only:
         unit["link"] = url
         return
-    note = LINK_UNREAD if url else SHORT_FAILED
-    kept = [f for f in files if f.suffix.lower() != ".url"]
-    unit["load"] = lambda tmp: {"files": kept, "texts": [], "notes": [note]}
+    notes = [] if url else [SHORT_FAILED]
+    kept = [] if only else [f for f in files if f.suffix.lower() != ".url"]
+    unit["load"] = lambda tmp: {"files": kept, "texts": [], "notes": notes}
 
 
 def _collect_firebase(item: dict, class_name: str):
@@ -414,8 +427,8 @@ def _collect_firebase(item: dict, class_name: str):
               "source_id": i.get("source_id"), "submitted_at": i.get("submitted_at"), "link": None,
               "answers": i["answers"], "fp": _digest(i["answers"])} for i in fetched["items"]]
     for unit in units:  # 交了 Canva 作品的：文字照讀，抓下來的作品併進同一件
-        if intake.canva_links(unit["answers"]):
-            art = intake.works_file(class_name, sheet, unit["seat"])
+        if links := intake.canva_links(unit["answers"]):
+            art = intake.works_file(class_name, sheet, unit["seat"], links[-1])
             unit.update(has_link=True, artwork=art, fp=_digest(
                 unit["answers"], "link", art and [art.stat().st_size, art.stat().st_mtime_ns]))
     roster = [p for p in fetched["roster"] if p["seat"] and p["name"]]
@@ -550,14 +563,19 @@ def _process(batch: str, code: str, unit: dict, names, extra, kind: str):
             pkg = _with_artwork(batch, code, unit, pkg, names, extra)
         with store.work_lock(batch, code):
             store.save_package(batch, code, pkg)
-    elif unit["link"]:
+    elif unit["link"] and not unit.get("art"):
         _from_link(batch, code, unit, names, extra, kind)
     else:
         d = work_dir(batch, code, must_exist=False)
         d.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=d) as tmp:
-            got = unit["load"](Path(tmp))
-            build(batch, code, got["files"], names, extra, texts=got["texts"], notes=got["notes"],
+            got = {"files": [], "texts": [], "notes": []} if unit["link"] else unit["load"](Path(tmp))
+            files, problems = list(got["files"]), list(got["notes"])
+            if unit.get("art"):      # 抓下來的作品和文字、附件併成一件
+                files.append(unit["art"])
+            elif unit.get("canva"):
+                problems.append(LINK_UNREAD)
+            build(batch, code, files, names, extra, texts=got["texts"], notes=problems,
                   pictures=got.get("pictures", ()))
     with store.work_lock(batch, code):
         pkg = store.load_package(batch, code)
@@ -599,6 +617,34 @@ def unmatched(batch: str) -> list[str]:
     if not path.is_file():
         return []
     return json.loads(crypt(path.read_bytes(), "CryptUnprotectData").decode("utf-8"))
+
+
+def canva_pending(batch: str) -> list[dict]:
+    """這批還沒抓的 Canva 作品 [{code, key, url, format}]。含學生的連結，只給本機下載程式。"""
+    path = batch_dir(batch) / PENDING_LINKS
+    if not path.is_file():
+        return []
+    return json.loads(crypt(path.read_bytes(), "CryptUnprotectData").decode("utf-8"))
+
+
+def _attach_works(batch: str, item: dict, units, codes) -> int:
+    """把已經抓下來的作品掛到各件上；沒抓的記進待抓清單，回傳件數。"""
+    folder, pending = intake.batch_works(batch), []
+    for unit, code in zip(units, codes):
+        if not unit.get("canva"):
+            continue
+        key, url = unit["canva"]
+        art = unit["art"] = intake.current_work(folder, code, key)
+        if art:
+            unit["fp"] = _digest(unit["fp"], intake.link_id(key), art.stat().st_size, art.stat().st_mtime_ns)
+        else:
+            pending.append({"code": code, "key": key, "url": url, "format": intake.work_format(item["title"])})
+    path = batch_dir(batch) / PENDING_LINKS
+    if pending:
+        write_bytes(path, crypt(json.dumps(pending, ensure_ascii=False).encode("utf-8"), "CryptProtectData"))
+    else:
+        path.unlink(missing_ok=True)
+    return len(pending)
 
 
 def _mark_render_failed(batch, code):
@@ -681,11 +727,14 @@ def prepare(key: str, class_name: str | None = None, rubric_id: str | None = Non
         kind = info.get("kind")
         codes, names, extra = api.register_people(batch, units, roster)
         _save_unmatched(batch, unknown)
+        waiting = _attach_works(batch, item, units, codes)
 
         remaining = _read_units(batch, units, codes, names, extra, kind, notes, deadline)
 
         assigned = _assign(batch, item, key, rubric_id, notes)
-    return _summary(batch, item, cls, units, codes, roster, unknown, notes, remaining, assigned)
+    out = _summary(batch, item, cls, units, codes, roster, unknown, notes, remaining, assigned)
+    out["canva_pending"] = waiting
+    return out
 
 
 def _assign(batch: str, item: dict, key: str, rubric_id, notes) -> dict | None:

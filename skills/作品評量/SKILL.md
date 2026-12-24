@@ -20,7 +20,7 @@ description: 老師說「幫我評○○」「改作業」「評量」「打分�
 6. 老師說要改標準：直接 `draft_rubric(batch=…, remove=[…], add=[…])`，只說差別。只改這份作業、現成標準不會被改壞，不用問、不用繞路；老師說「以後都這樣」才加 `keep_for_future=true`。接著 `next_works` 只補評「只需判斷」那幾項，其他保留。
 7. 老師確認後、而且要求時才 `send_to_platform(batch)`。
 
-評學生交在學習單裡的 Canva 作品（行動影片、旅遊手冊）：**先** `fetch_class_works("501")` 抓下來，用同樣參數再呼叫到「下載完成」，再照上面做；連文字答案一起評就選學習單資料庫那一份，下載的作品會併進去。回傳要連接 Canva：請老師到設定頁按「連接 Canva」（`open_teacher_page("settings")` 可打開），接一次之後都沿用。作品寫著「連結還沒抓」的，不可當成學生沒做。
+評學生交在學習單裡的 Canva 作品（行動影片、旅遊手冊）：**先** `fetch_class_works("501")` 抓下來，用同樣參數再呼叫到「下載完成」，再照上面做；連文字答案一起評就選學習單資料庫那一份，下載的作品會併進去。回傳要連接 Canva：請老師到設定頁按「連接 Canva」（`open_teacher_page("settings")` 可打開），接一次之後都沿用。Classroom、收件匣裡的 Canva 連結：`prepare_grading` 說有還沒下載的，就照它的「下一步」呼叫 `fetch_class_works(batch=…)`，完成後用同樣參數再 `prepare_grading`。作品寫著「連結還沒抓」的，不可當成學生沒做。
 
 老師一次交代兩份作業：依序做完，最後一起回報。
 老師問誰沒交：回「名單在頁面上」。
@@ -47,9 +47,9 @@ description: 老師說「幫我評○○」「改作業」「評量」「打分�
 - `praise`：具體說做到什麼。「你把查到的結果和是誰查的都寫出來了。」
 - `suggestion`：只說一個下次可以做的事。「下次再多寫一句，相信了會發生什麼事。」
 
-## Canva 作品
+## Canva 作品（備用：內建下載不了時）
 
-`prepare_grading` 說有 Canva 連結時：
+`fetch_class_works` 抓不下來、而且你有 Canva 外掛時：
 
 1. `fetch_list(batch)` 拿到代號與設計 ID。
 2. 用 Canva 外掛先查這個設計**能匯出哪些格式**：影片匯出 MP4；簡報、手冊、海報、文件匯出 PDF（`fetch_list` 有建議格式就照建議，不行用替代格式）。

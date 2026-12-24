@@ -25,7 +25,8 @@ def _get(url: str) -> dict:
         raise AssessorError("連不上 Google，請檢查網路") from None
     if status != 200 or not isinstance(data, dict):
         if status in (401, 403):
-            raise AssessorError("Google 不讓讀（授權不足或過期），請到設定重新按「連接 Google」")
+            where = "到評分平台重新授權" if connections.google_borrowed() else "到設定重新按「連接 Google」"
+            raise AssessorError("Google 不讓讀（授權不足或過期），請" + where)
         raise AssessorError("讀取 Google Classroom 失敗（狀態 %d）" % status)
     return data
 

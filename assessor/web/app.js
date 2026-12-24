@@ -1532,19 +1532,28 @@ async function settingsPage(main) {
     window.location.href = r.url;
     return "";
   };
+  const borrowed = detail("google").borrowed;
+  const fields = () => [frow("用戶端編號", clientId), frow("用戶端密鑰", secret)];
+  const drop = () => action("中斷連接", async () => {
+    if (!(await ask("中斷 Google 連接", ["之後要讀 Classroom 作業，得重新連接。"], "中斷"))) return "";
+    await call("/api/google_disconnect", {});
+    return redraw("已中斷");
+  });
+  // 沿用評分平台的授權時沒有中斷鈕，自己另外連接的欄位收起來
+  const googleGroup = borrowed ? group("Google Classroom",
+    frow(h("span", { class: "dim" }, expired ? "登入過期，請到評分平台重新授權" : "已接好（沿用評分平台）")),
+    detail("google").no_drive ? frow(h("span", { class: "dim" }, "讀不到雲端硬碟檔案，請到評分平台重新授權")) : null,
+    fold("另外連接自己的 Google", false, fields(), frow(h("span"), action("連接 Google", connect))))
+    : group("Google Classroom",
+      frow(expired ? h("span", { class: "dim" }, "登入過期") : google ? (detail("google").account || "已接好") : status("classroom"),
+        expired ? action("重新連接 Google", connect) : null, expired || google ? drop() : action("連接 Google", connect)),
+      google && !expired ? null : fold(detail("google").client_set ? "換一組欄位" : "第一次要先填兩個欄位",
+        !detail("google").client_set, fields()));
   const links = [
     ...group("收件匣資料夾", frow(h("span", { class: "dim", title: "照「作業／班級」放檔案，檔名含座號" }, v.folder || ""),
       action("打開資料夾", async () => { const r = await call("/api/open_folder", {}); return "已打開 " + r.folder; })),
       fold("換一個資料夾", false, pathRow("資料夾位置", v.folder, "/api/set_folder", "改用這個資料夾"))),
-    ...group("Google Classroom", frow(expired ? h("span", { class: "dim" }, "登入過期") : google ? (detail("google").account || "已接好") : status("classroom"),
-      expired ? action("重新連接 Google", connect) : null,
-      expired || google ? action("中斷連接", async () => {
-        if (!(await ask("中斷 Google 連接", ["之後要讀 Classroom 作業，得重新連接。"], "中斷"))) return "";
-        await call("/api/google_disconnect", {});
-        return redraw("已中斷");
-      }) : action("連接 Google", connect)),
-      google && !expired ? null : fold(detail("google").client_set ? "換一組欄位" : "第一次要先填兩個欄位", !detail("google").client_set,
-        frow("用戶端編號", clientId), frow("用戶端密鑰", secret))),
+    ...googleGroup,
     canvaCard((detail("canva").state) || "none"),
     ...group("評分平台", frow(platformDir ? h("span", { class: "dim" }, detail("platform").running ? "已接好" : "已接好，讀作業前先開啟評分平台") : status("platform")),
       fold(platformDir ? "換一個資料夾" : "指定評分平台資料夾", !platformDir, pathRow("評分平台位置", platformDir, "/api/set_platform", "連接"))),
@@ -1555,7 +1564,7 @@ async function settingsPage(main) {
     group("手動加作品", h("div", { class: "frow" }, h("details", { class: "full" }, h("summary", null, "平常跟 Claude 說就好"), manualCards())))]);
 }
 
-const CANVA_TEXT = { ok: "已接好", expired: "登入過期", connecting: "請在打開的視窗登入" };
+const CANVA_TEXT = { ok: "已接好", expired: "登入過期", connecting: "登入後把視窗關掉" };
 
 // 只換自己這一塊，老師正在填的其他欄位不受影響
 function canvaCard(first) {
