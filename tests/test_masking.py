@@ -10,6 +10,7 @@ from pptx.util import Emu, Pt
 
 from assessor import api, ingest, redact, store
 from assessor.adapters import _build, _office
+from conftest import LOCAL_OCR
 
 NAME = "王測明"
 BOX = (7315200, 1097280)
@@ -105,7 +106,7 @@ def built(tmp_path, source, label):
 
 @real
 def test_six_cases_no_name_ink_survives(env, tmp_path, monkeypatch):
-    monkeypatch.delenv("ASSESSOR_OCR_PYTHON", raising=False)
+    monkeypatch.setenv("ASSESSOR_OCR_PYTHON", LOCAL_OCR)
     monkeypatch.delenv("ASSESSOR_NO_OFFICE", raising=False)
     try:
         pkg, d = built(tmp_path, deck(tmp_path / "a.pptx", NAME), "遮名")

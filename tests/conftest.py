@@ -36,6 +36,9 @@ def judgement(ev):
         "feedback": {"praise": "你有寫清楚", "suggestion": "再加一個例子"}}
 
 
+LOCAL_OCR = str(redact.ocr_python())   # 測試會換掉環境變數，先記住這台電腦真的 OCR 位置
+
+
 @pytest.fixture(autouse=True)
 def env(tmp_path, monkeypatch):
     rubrics = tmp_path / "rubrics"
@@ -53,7 +56,7 @@ def env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def real_ocr(monkeypatch):
-    monkeypatch.delenv("ASSESSOR_OCR_PYTHON")
+    monkeypatch.setenv("ASSESSOR_OCR_PYTHON", LOCAL_OCR)
     if not redact.ocr_available():
         pytest.skip("本機沒有 OCR 執行環境")
 
