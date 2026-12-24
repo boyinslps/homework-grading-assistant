@@ -271,7 +271,7 @@ def to_platform(batch: str) -> dict:
     inbox = base / "grade-inbox"
     inbox.mkdir(exist_ok=True)
     name = "%s.json" % data["batch"]["id"]
-    body = {"format": "grade-inbox/1", "source": "作品評量機器人", "batch": data["batch"]["id"],
+    body = {"format": "grade-inbox/1", "source": "通用作業評量助手", "batch": data["batch"]["id"],
             "title": data["batch"]["title"], "createdAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "entries": entries}
     tmp = inbox / (name + ".tmp")
     tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1), "utf-8")
