@@ -14,6 +14,8 @@ const covered = (w) => S.hide && w.has_work && !w.confirmed && w.teacher_total =
 const onlySaved = (w) => w.only_saved || (w.problems || []).some((p) => p.startsWith("只有存檔"));
 const WORKSHEETS = ["g5-L05-fri", "g5-L05", "g5-L06"];
 const EXAMPLE = "跟 Claude 說：幫我評 502 班的查證報告";
+// 切換動態在 motion-ui.js；沒載到就全部略過
+const UI = window.MotionUI || new Proxy({}, { get: () => () => undefined });
 
 function h(tag, props, ...kids) {
   const node = document.createElement(tag);
@@ -110,13 +112,15 @@ function ask(title, lines, okText, cancelText = "取消") {
     const modal = $("#modal");
     const before = document.activeElement;
     say("");
-    const done = (v) => { modal.hidden = true; modal.replaceChildren(); if (before && before.focus) before.focus(); resolve(v); };
+    const done = (v) => { UI.leaveDialog(modal); modal.hidden = true; modal.replaceChildren(); if (before && before.focus) before.focus(); resolve(v); };
     const ok = h("button", { class: "primary", type: "button", onclick: () => done(true) }, okText || "確定");
     modal.replaceChildren(h("div", { class: "pop", role: "dialog", "aria-modal": "true", "aria-label": title }, h("h2", null, title),
       h("div", { class: "lines" + (lines.every((l) => Array.isArray(l)) ? "" : " text") },
         lines.map((l) => h("div", null, Array.isArray(l) ? l.map((x) => h("span", null, x)) : l))),
       h("div", { class: "foot" }, cancelText ? h("button", { type: "button", class: "btn", id: "cancel", onclick: () => done(false) }, cancelText) : null, ok)));
     modal.hidden = false;
+    UI.appear(modal, 0);
+    UI.enter(modal.firstElementChild);
     ok.focus();
   });
 }
@@ -138,6 +142,7 @@ const manyClasses = () => new Set(S.view.works.map((w) => w.class_name)).size > 
 function closeMenu() {
   const box = $("#menu");
   if (!box.firstChild) return false;
+  UI.leaveMenu(box.firstChild, box.firstChild.classList.contains("books") ? "top left" : "top right");
   box.replaceChildren();
   document.querySelectorAll("#toolbar .is-pressed").forEach((n) => { n.classList.remove("is-pressed"); n.setAttribute("aria-expanded", "false"); n.focus(); });
   return true;
@@ -152,6 +157,7 @@ function openMenu(trigger, cls, entries) {
       onclick: () => { closeMenu(); e.run(); } }, e.icon ? icon(e.icon) : null, h("span", null, e.label), e.current || e.checked ? icon("check") : null);
   };
   $("#menu").replaceChildren(h("div", { class: "pop menu " + cls, role: "menu" }, entries.map(item)));
+  UI.enter($("#menu").firstElementChild, cls === "books" ? "top left" : "top right");
   trigger.classList.add("is-pressed");
   trigger.setAttribute("aria-expanded", "true");
   const first = $("#menu button");
@@ -226,8 +232,12 @@ async function setMode(mode, code) {
   if (!(await leave())) return;
   S.edits = null;
   say("");
+  const from = viewRect(code || S.code);
+  const turn = (S.turn || 0) + 1;  // 整體／單一連按時，只讓最後一次畫
+  S.turn = turn;
   if (code) S.code = code;
   S.work = null;
+  S.entering = mode === "one";
   S.mode = mode;
   S.page = "grade";
   S.workKey = "";
@@ -235,12 +245,18 @@ async function setMode(mode, code) {
   try {
     if (mode === "all") S.table = null;
     skeleton();
+    if (mode === "one") UI.view(from, viewRect(), true);  // 骨架一出來就展開，不等資料
     await loadView();
+    if (turn !== S.turn) return;
     if (mode === "one" && !S.view.works.some((w) => w.code === S.code)) S.code = (queue()[0] || {}).code || "";
     syncHash(true);
     await render();
+    if (mode === "all") UI.view(viewRect(S.code), from, false);
   } catch (e) { say(e.message, true); }
 }
+
+// 整體檢視看的是那一列，單一檢視看的是作品區
+const viewRect = (code) => UI.rect($("#main .desk") || $(`#main .tbody .tr[data-code="${CSS.escape(code || "")}"]`));
 
 let shown = "#/";
 async function route() {
@@ -252,6 +268,8 @@ async function route() {
   }
   S.edits = null;
   say("");
+  const was = $("#main").className;
+  const from = viewRect(S.code);
   try {
     if (to.mode) S.mode = to.mode;
     if (!S.view && to.page === "grade") skeleton();
@@ -275,6 +293,9 @@ async function route() {
     if (S.mode === "one" && !to.code && S.view) S.code = S.view.works.some((w) => w.code === S.code) ? S.code : (queue()[0] || {}).code || "";
     syncHash(false);
     await render();
+    const now = $("#main").className;
+    if (was === "over" && now === "single") UI.view(from, viewRect(), true);  // 上一頁／下一頁
+    else if (was === "single" && now === "over") UI.view(viewRect(S.code), from, false);
     if (kind() === "video" && S.page === "grade") {  // 抓檔角色下載的影片在這裡塗抹姓名
       const r = await call("/api/process", { batch: S.batch });
       if (r.done) await reload();
@@ -335,6 +356,7 @@ function skeleton() {
     main.replaceChildren(h("div", { class: "sheet", "aria-busy": "true" }, Array.from({ length: 16 }, (_, i) => h("div", { class: "sk-row" }, h("i", { class: "sk", style: { width: `${25 + ((i * 13) % 20)}%` } })))), sign());
   }
   S.workKey = "";
+  S.drawn = "";
 }
 
 async function render() {
@@ -406,12 +428,13 @@ function railRow(w, many) {
   return h("button", {
     type: "button", class: "row" + (g === "check" ? " wait" : ""), "data-code": w.code,
     title: [`${w.seat} 號 ${w.name}`, many ? w.class_name : "", note].filter(Boolean).join("　"),
-    "aria-current": w.code === S.code ? "true" : null, onclick: () => openWork(w.code),
+    "aria-current": w.code === S.code ? "true" : null, "data-done": g === "done" ? "" : null, onclick: () => openWork(w.code),
   }, h("span", { class: "seat" }, w.seat), h("span", { class: "name" }, w.name), h("span", { class: "num" }, score(w)));
 }
 
 function drawRail(box) {
   const top = box.scrollTop;
+  const before = UI.measure(box, "button.row");
   const many = manyClasses();
   const out = [];
   for (const [id, label] of GROUPS) {
@@ -427,6 +450,7 @@ function drawRail(box) {
   box.scrollTop = top;
   const on = box.querySelector('[aria-current="true"]');
   if (on) on.scrollIntoView({ block: "nearest" });
+  UI.flip(box, "button.row", before, box.clientHeight);
 }
 
 function bulkButton() {
@@ -524,7 +548,7 @@ function tableCell(r, column) {
 function tableRow(r, columns, many, thumbs) {
   const note = rowNote(r);
   return h("div", {
-    class: "tr" + (r.code === S.code ? " on" : "") + (S.open.startsWith(r.code + "/") ? " opened" : ""), role: "link", tabindex: "0", "data-code": r.code,
+    class: "tr" + (r.code === S.code ? " on" : "") + (S.open.startsWith(r.code + "/") ? " opened" : ""), role: "link", tabindex: "0", "data-code": r.code, "data-done": r.confirmed ? "" : null,
     onclick: () => setMode("one", r.code),
     onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) { e.preventDefault(); e.stopPropagation(); setMode("one", r.code); } },
   }, h("span", { class: "who" }, h("i", { title: many ? r.class_name : null }, r.seat),
@@ -543,6 +567,10 @@ function drawTable() {
   const { columns, rows } = S.table;
   const many = new Set(rows.map((r) => r.class_name)).size > 1;
   const thumbs = rows.some((r) => r.thumb);
+  const before = UI.measure(old, ".tbody .tr");
+  const oldPop = old && old.querySelector(".pop");
+  const oldKey = oldPop && oldPop.parentElement.querySelector(".fill").dataset.key;
+  if (oldPop && oldKey !== S.open) UI.leaveMenu(oldPop, "top left");
   const waits = (r) => (Object.values(r.items).some((c) => c.result === "要你決定") && !covered(r) ? 0 : 1);
   const ordered = [...rows].sort((a, b) => waits(a) - waits(b));
   const most = Math.max(0, ...columns.map((c) => c.not_full));
@@ -558,6 +586,10 @@ function drawTable() {
     sheet, sign()].filter(Boolean));
   sheet.scrollTop = top;
   placePop();
+  const pop = sheet.querySelector(".pop");
+  if (pop && oldKey !== S.open) UI.enter(pop, pop.classList.contains("up") ? "bottom left" : "top left");
+  else if (pop) UI.pop(pop.querySelector('.choice[aria-pressed="true"] .ico'));
+  UI.flip(sheet, ".tbody .tr", before, sheet.clientHeight);
 }
 
 // 彈出面板不要被表格邊緣切掉
@@ -604,23 +636,39 @@ function noWorks(main) {
 
 async function gradePage(main) {
   if (!S.view.works.length) { noWorks(main); return; }
+  if (!S.view.works.some((w) => w.code === S.code)) {
+    S.code = (queue()[0] || {}).code || "";
+    S.work = null;
+  }
+  const w = S.view.works.find((x) => x.code === S.code);
+  const list = () => { drawRail($("#rail")); syncHash(false); };
+  const built = Boolean(main.querySelector("#judge"));
+  if (built) list();  // 清單的選取先跟上
+  if (w.has_work && (!S.work || S.work.code !== S.code)) {
+    const work = await call("/api/work?" + qs({ batch: S.batch, code: w.code }));
+    if (w.code !== S.code || S.mode !== "one" || S.page !== "grade") return;  // 等的時候老師已經換人或換畫面
+    S.work = work;
+  }
+  // 作品讀到了才換掉骨架，中間不閃一格空白
   if (!main.querySelector("#judge")) {
     main.className = "single";
     main.replaceChildren(h("nav", { class: "side", "aria-label": "學生" }, h("div", { class: "roster", id: "rail" }), sign()),
       h("div", { class: "desk", id: "content", tabindex: "-1" }), h("aside", { class: "insp", id: "judge", "aria-label": "評分" }));
     S.workKey = "";
-  }
-  if (!S.view.works.some((w) => w.code === S.code)) {
-    S.code = (queue()[0] || {}).code || "";
-    S.work = null;
-  }
-  drawRail($("#rail"));
-  syncHash(false);
-  const w = S.view.works.find((x) => x.code === S.code);
-  if (w.has_work && (!S.work || S.work.code !== S.code)) {
-    S.work = await call("/api/work?" + qs({ batch: S.batch, code: S.code }));
-  }
+    list();
+  } else if (!built) list();
   drawWork(w);
+}
+
+// 換到另一位才輕推；同一位重畫不動
+function nudge(w) {
+  const moved = S.drawn && S.drawn !== w.code && S.dir;
+  if (moved) UI.push($("#content"), S.dir);
+  else if (S.entering) UI.appear($("#content"), 0);  // 剛從整體切過來
+  if (moved || S.entering) UI.appear($("#judge .insp-body"));
+  S.drawn = w.code;
+  S.dir = 0;
+  S.entering = false;
 }
 
 function drawWork(w) {
@@ -630,6 +678,7 @@ function drawWork(w) {
     S.edits = null;
     $("#content").replaceChildren(h("article", { class: "paper" }, paperHead(w), h("p", { class: "blank" }, "沒交")));
     $("#judge").replaceChildren(h("div", { class: "insp-body" }), actions(null), sign("sign-s"));
+    nudge(w);
     return;
   }
   const key = JSON.stringify([S.batch, S.work.code, S.work.person, S.work.package, S.work.media, S.work.sections, S.work.twins]);
@@ -643,6 +692,7 @@ function drawWork(w) {
     S.workKey = key;
   }
   drawJudge($("#judge"), w);
+  nudge(w);
 }
 
 async function openWork(code) {
@@ -650,6 +700,8 @@ async function openWork(code) {
   if (!(await leave())) return;
   S.edits = null;
   say("");
+  const order = S.view.works.length ? queue().map((w) => w.code) : [];
+  S.dir = order.indexOf(code) < order.indexOf(S.code) ? -1 : 1;
   S.code = code;
   S.work = null;
   syncHash(true);
@@ -660,7 +712,10 @@ async function reload() {
   S.overview = await call("/api/overview");
   await loadView();
   if (S.mode === "one" && S.code && S.view.works.some((w) => w.code === S.code && w.has_work)) {
-    S.work = await call("/api/work?" + qs({ batch: S.batch, code: S.code }));
+    const code = S.code;
+    const work = await call("/api/work?" + qs({ batch: S.batch, code }));
+    if (code !== S.code) return;  // 已經換到別人，那邊會自己畫
+    S.work = work;
   }
   S.edits = null;
   await render();
@@ -744,7 +799,17 @@ function thumbs(frames, set, onload, click) {
 let zoomList = [];
 let zoomAt = 0;
 let zoomSet = "frames";
+// 放大與收回時，圖在作品區裡對應的那一張
+function thumbOf(frame) {
+  if (!frame) return null;
+  const big = $("#pageimg");
+  if (big && S.work && S.work.media.frames[S.pageNo] && S.work.media.frames[S.pageNo].id === frame.id && zoomSet === "frames") return big;
+  const hit = document.querySelector(`#content [data-frame="${CSS.escape(String(frame.id))}"] img`);
+  return hit && hit.offsetParent ? hit : null;
+}
+
 function zoom(list, i, set) {
+  const turn = $("#zoom").hidden ? 0 : Math.sign(i - zoomAt);
   zoomList = list;
   zoomAt = i;
   zoomSet = set || "frames";
@@ -757,9 +822,12 @@ function zoom(list, i, set) {
   h("img", { src: frameSrc(list[i], zoomSet), alt: frameName(list[i]) || `第 ${i + 1} 張圖`, onclick: closeZoom }));
   box.hidden = false;
   close.focus();
+  const img = box.querySelector(":scope > img");
+  if (turn) UI.push(img, turn, "x"); else UI.zoomIn(box, img, thumbOf(list[i]));
 }
 function closeZoom() {
   const box = $("#zoom");
+  UI.zoomOut(box, box.querySelector(":scope > img"), thumbOf(zoomList[zoomAt]));
   box.hidden = true;
   box.replaceChildren();
 }
@@ -768,6 +836,8 @@ function closeZoom() {
 function showPage(n) {
   const frames = S.work.media.frames;
   if (!frames.length) return;
+  const oldThumb = document.querySelector('#content .strip button[aria-current="true"]');
+  const oldNo = S.pageNo;
   S.pageNo = Math.min(frames.length - 1, Math.max(0, n));
   const f = frames[S.pageNo];
   const img = $("#pageimg");
@@ -780,6 +850,11 @@ function showPage(n) {
   });
   const no = f.page || S.pageNo + 1;
   document.querySelectorAll("#content .seg[data-page]").forEach((s2) => { s2.hidden = Number(s2.dataset.page) !== no; });
+  const thumb = document.querySelector('#content .strip button[aria-current="true"]');
+  if (oldThumb && thumb !== oldThumb) {
+    UI.push(img, Math.sign(S.pageNo - oldNo), "x");
+    UI.ring(thumb.parentElement, oldThumb, thumb);
+  }
 }
 
 function releaseCard(m) {
@@ -1282,9 +1357,12 @@ function refreshJudge(move) {
   const w = S.view.works.find((x) => x.code === S.code);
   const body = $("#judge .insp-body");
   const keep = body.scrollTop;
+  const total = $("#total") && $("#total").textContent;
   body.replaceChildren(...bodyNodes(w));
   body.scrollTop = move ? 0 : keep;
   paintPrimary();
+  UI.pop(body.querySelector('.choice[aria-pressed="true"] .ico'));
+  if ($("#total") && $("#total").textContent !== total) UI.bump($("#total"));
   const cur = !S.editing && currentQuestion();
   if (move && cur) focusWork(cur.entry.row, cur.q.evidence);
   const first = move && body.querySelector('.choice[aria-pressed="true"], .choice');
@@ -1312,6 +1390,7 @@ function nextTodo() {
 }
 
 async function confirmNext() {
+  if (!S.work || S.work.code !== S.code) return "";  // 下一份還在讀：不替還沒看到的作品確認
   const open = undecided();
   if (open.length) {
     S.focusQ = null;
@@ -1329,7 +1408,7 @@ async function confirmNext() {
     throw new Error(r.failed[0].reason);
   }
   S.edits = null;
-  if (next) { S.code = next.code; S.work = null; syncHash(false); }
+  if (next) { S.code = next.code; S.work = null; S.dir = 1; syncHash(false); }
   await reload();
   return next ? "已確認" : "這份作業看完了";
 }

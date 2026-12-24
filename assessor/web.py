@@ -27,6 +27,8 @@ WEB_DIR = Path(__file__).with_name("web")
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8"),
+          "/motion-ui.js": ("motion-ui.js", "text/javascript; charset=utf-8"),
+          "/vendor/motion.min.js": ("vendor/motion.min.js", "text/javascript; charset=utf-8"),
           "/fonts/fonts.css": ("fonts/fonts.css", "text/css; charset=utf-8")}
 # 字型檔也是明確清單：啟動時照資料夾列出，不接受其他路徑；內容不會變，讓瀏覽器留著
 FONTS = {"/fonts/" + f.name: f for f in (WEB_DIR / "fonts").glob("*.woff2")}

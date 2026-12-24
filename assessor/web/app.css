@@ -355,14 +355,14 @@ table.plain th { font-size: 13px; color: var(--ink-3); }
 /* 浮起來的東西 */
 #msg { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 9; max-width: min(640px, 90vw); padding: 8px 16px; border-radius: var(--r2); background: var(--content); box-shadow: var(--lift-2); }
 #msg.error { color: var(--amber-ink); font-weight: 600; }
-#modal { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; background: rgba(0,0,0,.28); }
-#modal .pop { position: static; width: min(520px, 92vw); max-height: 82vh; display: flex; flex-direction: column; gap: 12px; padding: 24px; }
-#modal h2 { font-size: 17px; }
-#modal .lines { overflow: auto; columns: 2; column-gap: 32px; }
-#modal .lines div { display: flex; justify-content: space-between; gap: 8px; break-inside: avoid; }
-#modal .lines.text { columns: 1; }
-#modal .foot { display: flex; justify-content: flex-end; gap: 8px; }
-#modal .foot .btn { height: 40px; border-radius: 999px; padding: 0 20px; }
+#modal, .fx-modal { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; background: rgba(0,0,0,.28); }
+#modal .pop, .fx-modal .pop { position: static; width: min(520px, 92vw); max-height: 82vh; display: flex; flex-direction: column; gap: 12px; padding: 24px; }
+#modal h2, .fx-modal h2 { font-size: 17px; }
+#modal .lines, .fx-modal .lines { overflow: auto; columns: 2; column-gap: 32px; }
+#modal .lines div, .fx-modal .lines div { display: flex; justify-content: space-between; gap: 8px; break-inside: avoid; }
+#modal .lines.text, .fx-modal .lines.text { columns: 1; }
+#modal .foot, .fx-modal .foot { display: flex; justify-content: flex-end; gap: 8px; }
+#modal .foot .btn, .fx-modal .foot .btn { height: 40px; border-radius: 999px; padding: 0 20px; }
 #zoom { position: fixed; inset: 0; z-index: 7; display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; background: var(--window); }
 #zoom .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 #zoom img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
@@ -386,3 +386,16 @@ table.plain th { font-size: 13px; color: var(--ink-3); }
 .pop .see.thumbed { display: block; width: 100%; padding: 0 8px 8px; }
 .pop .see img { display: block; width: 100%; height: 120px; object-fit: contain; border-radius: var(--r1); background: var(--wash); }
 .td.na { color: var(--ink-3); }
+
+/* 切換動態用的分身與狀態（motion-ui.js）：只是畫面效果，不接受點擊 */
+.fx-ghost { pointer-events: none !important; }
+.fx-sheet, .fx-shade, .fx-ring, .fx-fly { position: fixed; z-index: 6; }
+.fx-sheet { background: var(--content); border-radius: var(--r1); box-shadow: var(--lift-1); }
+.fx-shade { inset: 0; background: var(--window); }
+.fx-fly { z-index: 7; object-fit: cover; }
+.fx-ring { border: 3px solid var(--blue); border-radius: 6px; }
+.strip.fx-sliding button[aria-current="true"] { outline-color: transparent; }
+.tbody .tr.fx-moving { z-index: 1; background: var(--content); }
+.row.fx-moving { position: relative; background: var(--panel); }
+.row.fx-moving[aria-current="true"] { background: var(--select); }
+.tbody .tr.fx-lead, .row.fx-lead { z-index: 2; }
