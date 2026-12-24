@@ -65,6 +65,28 @@ def _unzip_pages(path: Path, outdir: Path) -> list[Path]:
     return out
 
 
+SHORT_HOST = "canva.link"
+
+
+def expand_short(url: str, resolver=None, opener=None) -> str | None:
+    """canva.link 短網址換成 www.canva.com/design/… 的正式網址；其他網址原樣回傳；打不開回 None。
+    只連 canva.link、只讀 Location、不跟著跳。"""
+    url = str(url or "").strip()
+    try:
+        if urlsplit(url).hostname != SHORT_HOST:
+            return url
+        host, path = check_url(url, (SHORT_HOST,))
+        resp = (opener or open_https)(host, public_ip(host, resolver), path)
+        if resp.status not in (301, 302, 303, 307, 308):
+            return None
+        target = resp.getheader("Location") or ""
+        to = urlsplit(target)
+    except (AssessorError, OSError, ValueError, http.client.HTTPException):
+        return None
+    ok = to.scheme == "https" and to.netloc == "www.canva.com" and to.path.startswith("/design/")
+    return target if ok else None
+
+
 def check_url(url: str, hosts=None) -> tuple[str, str]:
     """回傳 (主機, 路徑含查詢)。"""
     try:

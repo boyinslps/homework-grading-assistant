@@ -44,7 +44,7 @@ def test_own_authorization(fake):
     assert (out["works"], out["ready"], out["to_fetch"], out["not_submitted"], out["unmatched"]) == (2, 1, 1, 1, 0)
     text = dump(out["batch"])
     assert "章魚有三顆心臟" in text and "上傳的 Word 檔" in text and "DAFake12345" in text
-    assert NAME not in text + json.dumps(out, ensure_ascii=False) and OTHER not in text and "只讀文字" in text
+    assert NAME not in text + json.dumps(out, ensure_ascii=False) and OTHER not in text and "只讀文字" in text  # 版面匯出失敗時退回純文字
 
     downloads = len(fake.downloads)
     again = finder.prepare(found[0]["key"])

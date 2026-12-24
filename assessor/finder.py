@@ -14,7 +14,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from functools import partial
 from pathlib import Path
 
-from . import adapters, api, classroom, connections, ingest, intake, rubric, sources as readers, store, redact
+from . import adapters, api, classroom, connections, fetch, ingest, intake, rubric, sources as readers, store, redact
 from .adapters import _build, _office
 from .common import AssessorError, batch_dir, data_root, locked, now, read_json, work_dir, write_bytes, write_json
 from .dpapi import crypt
@@ -27,6 +27,9 @@ DRAFT = "只有存檔"
 build = partial(_build.build, redact_now=False)   # 畫面塗抹交給 prepare 的背景執行緒
 OCR_JOBS = 3
 NEED_GOOGLE = "需要先連接 Google，或請學生改放檔案"
+LINK_UNREAD = "另外附了一個作品連結還沒抓，不可當成沒做"
+SHORT_FAILED = "有 canva.link 短網址打不開，不可當成沒交"
+NOT_FETCHED = "有交作品連結但作品還沒抓到，不可當成沒交或沒做"
 _HAN = "㐀-鿿"
 
 
@@ -310,6 +313,10 @@ def _collect_classroom(item: dict, class_name: str):
         infos, notes = [], [] if done else [DRAFT + "：Classroom 還沒按繳交"]
         files, links = list(sub["files"]), []
         for url in sub["links"]:
+            url = fetch.expand_short(url)
+            if url is None:
+                notes.append(SHORT_FAILED)
+                continue
             found = adapters.match_link(url)
             if found and found[1].platform == "google":
                 files.append({"id": found[2]})
@@ -325,25 +332,23 @@ def _collect_classroom(item: dict, class_name: str):
             notes.append("有認不得的連結沒有讀")
 
         def load(tmp, infos=infos, texts=sub["texts"], notes=notes):
-            files, body, problems = [], list(texts), list(notes)
+            files, pictures, body, problems = [], [], list(texts), list(notes)
             for i, info in enumerate(infos):
                 try:
                     path, text, why = classroom.download(info, tmp, "a%02d" % i)
                 except AssessorError as e:
                     path, text, why = None, None, str(e)
                 if path:
-                    files.append(path)
+                    (files if text is None else pictures).append(path)
                 if text is not None:
                     body.append(text)
-                    if info.get("mimeType") == classroom.GOOGLE_DOC:
-                        problems.append("Google 文件只讀文字，裡面的圖片和版面沒有看")
                 if why:
                     problems.append(why)
-            return {"files": files, "texts": body, "notes": problems}
+            return {"files": files, "pictures": pictures, "texts": body, "notes": problems}
 
         only_link = design[0] if design and not infos and not sub["texts"] else None
         if design and not only_link:
-            notes.append("另外附了一個作品連結，沒有讀")
+            notes.append(LINK_UNREAD)
         units.append(dict(person, source="classroom", link=only_link, load=load, submitted_at=sub["updated"],
                           fp=_digest([(i["id"], i.get("modifiedTime")) for i in infos], sub["texts"], sub["links"],
                                      done)))
@@ -373,18 +378,53 @@ def _collect_platform(item: dict, class_name: str):
     return units, accounts + roster, unmatched_names, []
 
 
+def _collect_folder(item: dict, class_name: str):
+    units, roster, unknown, notes = intake.collect(item, class_name)
+    for unit in units:
+        _folder_link(unit)
+    return units, roster, unknown, notes
+
+
+def _folder_link(unit: dict):
+    """文字檔或網頁捷徑裡的 Canva 連結：只有連結＝連結作品；另有內容＝內容照讀，並註明作品還沒抓。"""
+    files = unit["load"](None)["files"]
+    texts = [f for f in files if f.suffix.lower() in (".txt", ".md", ".url")]
+    body = ""
+    for f in texts:
+        with open(f, "rb") as handle:
+            body += handle.read(100_000).decode("utf-8-sig", "replace") + "\n"
+    found = intake.CANVA_LINK.findall(body)
+    if not found:
+        return
+    url = fetch.expand_short(found[-1])
+    rest = intake.CANVA_LINK.sub("", re.sub(r"(?im)^(\[InternetShortcut\]|URL=).*$", lambda m: ""
+                                            if m.group(1).startswith("[") else m.group(0)[4:], body))
+    if url and len(texts) == len(files) and not rest.strip():
+        unit["link"] = url
+        return
+    note = LINK_UNREAD if url else SHORT_FAILED
+    kept = [f for f in files if f.suffix.lower() != ".url"]
+    unit["load"] = lambda tmp: {"files": kept, "texts": [], "notes": [note]}
+
+
 def _collect_firebase(item: dict, class_name: str):
-    fetched = readers.fetch_firebase(item["ref"]["worksheet"], class_name)
+    sheet = item["ref"]["worksheet"]
+    fetched = readers.fetch_firebase(sheet, class_name)
     units = [{"class_name": i["class_name"], "seat": i["seat"], "name": i["name"], "source": "firebase",
               "source_id": i.get("source_id"), "submitted_at": i.get("submitted_at"), "link": None,
               "answers": i["answers"], "fp": _digest(i["answers"])} for i in fetched["items"]]
+    for unit in units:  # 交了 Canva 作品的：文字照讀，抓下來的作品併進同一件
+        if intake.canva_links(unit["answers"]):
+            art = intake.works_file(class_name, sheet, unit["seat"])
+            unit.update(has_link=True, artwork=art, fp=_digest(
+                unit["answers"], "link", art and [art.stat().st_size, art.stat().st_mtime_ns]))
     roster = [p for p in fetched["roster"] if p["seat"] and p["name"]]
     nameless = [s for s in fetched["skipped"] if s["reason"] != "沒有繳交"]
     notes = ["有 %d 筆繳交對不到名單，沒有讀" % len(nameless)] if nameless else []
     return units, roster, [], notes
 
 
-_COLLECT = {"folder": intake.collect, "classroom": _collect_classroom, "platform": _collect_platform,
+_COLLECT = {"folder": _collect_folder, "classroom": _collect_classroom, "platform": _collect_platform,
             "firebase": _collect_firebase}
 
 
@@ -412,11 +452,11 @@ def _batch_kind(units: list[dict], title: str) -> str:
         return "report"
     counts = {}
     for u in units:
-        if u["source"] == "folder":
-            kinds = {a.id for f in u["load"](None)["files"] if (a := adapters.for_path(f))}
-        elif u["link"]:
+        if u["link"]:
             adapter = adapters.match_link(u["link"])[0]
             kinds = {adapter.id if adapter.fetch else "video" if re.search("影片|短片", title) else "pages"}
+        elif u["source"] == "folder":
+            kinds = {a.id for f in u["load"](None)["files"] if (a := adapters.for_path(f))}
         else:
             kinds = set()
         kind = min(kinds, key=_build._rank) if kinds else ("video" if re.search("影片|短片", title) else "text")
@@ -451,8 +491,9 @@ def _from_link(batch: str, code: str, unit: dict, names, extra, kind: str):
                 path, text, why = classroom.download(classroom.file_info(design), Path(tmp), "link")
             except AssessorError as e:
                 path, text, why = None, None, str(e)
-            build(batch, code, [path] if path else [], names, extra, texts=[text] if text else [],
-                         notes=[why] if why else [])
+            build(batch, code, [path] if path and text is None else [], names, extra,
+                  texts=[text] if text else [], notes=[why] if why else [],
+                  pictures=[path] if path and text is not None else [])
         return
     if adapter.fetch:
         with tempfile.TemporaryDirectory(dir=d) as tmp:
@@ -471,10 +512,42 @@ def _from_link(batch: str, code: str, unit: dict, names, extra, kind: str):
         store.save_package(batch, code, pkg)
 
 
+def _values(answers):
+    for a in answers:
+        value = a.get("answer") if isinstance(a, dict) else None
+        yield from value if isinstance(value, list) else [value]
+
+
+def _with_artwork(batch: str, code: str, unit: dict, text: dict, names, extra) -> dict:
+    """學習單的文字答案＋抓下來的作品，合成一件。"""
+    if not unit["artwork"]:
+        text["problems"].append(NOT_FETCHED)
+        only_link = not any(intake.CANVA_LINK.sub("", str(v)).strip() for v in _values(unit["answers"])
+                            if v is not None)
+        if only_link:
+            text["status"] = "unreadable"
+        return text
+    pkg = build(batch, code, [unit["artwork"]], names, extra)
+    segments = [dict(s) for s in text["text"] + pkg["text"]]
+    for i, seg in enumerate(segments, 1):
+        seg["at"] = "s%02d" % i
+    pkg.update({k: text[k] for k in ("qids", "unread_qids", "qids_unclear") if k in text})
+    pkg["problems"] = list(dict.fromkeys([p for p in text["problems"] if p != "抽不到任何文字"] + pkg["problems"]))
+    pkg["text"] = segments
+    if segments:
+        pkg["metrics"].update(segments=len(segments), chars=sum(len("".join(s["text"].split())) for s in segments))
+        if pkg["status"] == "unreadable":
+            pkg.update(status="ready", frames_state="none")
+    pkg["content_id"] = _digest(pkg.get("content_id"), text["text"])
+    return pkg
+
+
 def _process(batch: str, code: str, unit: dict, names, extra, kind: str):
     if "answers" in unit:
         pkg = ingest.build_text(code, names, extra, answers=unit["answers"])
         work_dir(batch, code, must_exist=False).mkdir(parents=True, exist_ok=True)
+        if unit.get("has_link"):
+            pkg = _with_artwork(batch, code, unit, pkg, names, extra)
         with store.work_lock(batch, code):
             store.save_package(batch, code, pkg)
     elif unit["link"]:
@@ -484,7 +557,8 @@ def _process(batch: str, code: str, unit: dict, names, extra, kind: str):
         d.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=d) as tmp:
             got = unit["load"](Path(tmp))
-            build(batch, code, got["files"], names, extra, texts=got["texts"], notes=got["notes"])
+            build(batch, code, got["files"], names, extra, texts=got["texts"], notes=got["notes"],
+                  pictures=got.get("pictures", ()))
     with store.work_lock(batch, code):
         pkg = store.load_package(batch, code)
         pkg["source_fp"] = unit["fp"]
@@ -645,6 +719,10 @@ def _summary(batch, item, cls, units, codes, roster, unknown, notes, remaining, 
     have = {(u["class_name"], u["seat"]) for u in units}
     listed = {(r["class_name"], r["seat"]) for r in roster if r["class_name"] == cls}
     notes = list(notes)
+    missing = sum(bool(u.get("has_link") and not u.get("artwork")) for u in units)
+    if missing:
+        notes.insert(0, "有 %d 件交了作品連結但作品還沒抓到：先呼叫 fetch_class_works，再用同樣參數讀一次；"
+                        "不可當成學生沒交" % missing)
     if review:
         notes.append("有 %d 件畫面上的姓名沒辦法自動檢查，要老師在頁面看過按放行" % review)
     nameless = sum(1 for u in units if not u["name"]

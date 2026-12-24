@@ -133,8 +133,9 @@ def rows(pkg: dict) -> dict:
 
 
 def build(batch: str, code: str, paths, names=None, extra=(), texts=(), notes=(), adapter_id: str | None = None,
-          redact_now: bool = True) -> dict:
+          redact_now: bool = True, pictures=()) -> dict:
     """把一個人的全部檔案（加上線上文字 texts）合成一件作品。同一代號重做會蓋掉舊內容；老師的分數在別的檔案。
+    pictures：只取畫面、不取文字的檔案（文字已經在 texts，例如 Google 文件另匯出的 PDF）。
     names 不是 None 且 redact_now 時，寫完馬上做畫面塗抹。"""
     d = store.work_dir(batch, code, must_exist=False)
     d.mkdir(parents=True, exist_ok=True)
@@ -142,11 +143,22 @@ def build(batch: str, code: str, paths, names=None, extra=(), texts=(), notes=()
     with tempfile.TemporaryDirectory(dir=d) as tmp:
         tmp = Path(tmp)
         content, used = read_all(paths, tmp, adapter_id)
+        seen = []
+        if pictures:
+            shots, kinds = read_all(pictures, tmp / "pictures")
+            content.images += shots.images
+            content.problems += shots.problems
+            for k, v in shots.metrics.items():
+                if content.metrics.get(k) is None:
+                    content.metrics[k] = v
+            used = used or kinds
+            seen = [hashlib.sha256(i.path if isinstance(i.path, bytes) else Path(i.path).read_bytes()).hexdigest()
+                    for i in shots.images]
         for text in texts:
             content.sections.append(Section(text=str(text)))
         with store.work_lock(batch, code):
             old = store.load_package(batch, code) if (d / "package.json").is_file() else {}
-            pkg = _write(d, code, content, used, paths, texts, list(notes), names, extra, old)
+            pkg = _write(d, code, content, used, paths, [*texts, *seen], list(notes), names, extra, old)
             store.save_package(batch, code, pkg)
     if names is not None and redact_now and pkg["frames_state"] == "waiting":
         pkg = ingest.redact_frames(batch, code, names, extra)

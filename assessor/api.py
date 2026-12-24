@@ -6,7 +6,7 @@
 import re
 from pathlib import Path
 
-from . import ingest, redact, rubric, store
+from . import fetch, ingest, redact, rubric, store
 from .common import AssessorError, batch_dir, work_dir
 from .identity import MAP_NAME, new_work_code
 from .identity_read import read_map
@@ -156,6 +156,7 @@ def add_work_link(batch: str, class_name: str, seat, url: str, name: str | None 
     if store.get_batch(batch)["kind"] != "video":
         raise AssessorError("這個批次不是影片批次")
     url = str(url or "").strip()
+    url = fetch.expand_short(url) or url
     with store.batch_lock(batch):
         mapping = _mapping(batch)
         old = set(_names(mapping))

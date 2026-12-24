@@ -107,7 +107,18 @@ def download(info: dict, outdir: Path, stem: str):
     if mime == GOOGLE_DOC:
         dest = outdir / (stem + ".export")
         _save(DRIVE + "/files/%s/export?mimeType=text%%2Fplain" % fid, dest)
-        return None, dest.read_bytes().decode("utf-8-sig", "replace"), None
+        text = dest.read_bytes().decode("utf-8-sig", "replace")
+        # 文字之外另匯出 PDF，才看得到圖片和版面（有路徑又有文字＝路徑只拿來看畫面）
+        pdf = outdir / (stem + ".pdf")
+        try:
+            _save(DRIVE + "/files/%s/export?mimeType=application%%2Fpdf" % fid, pdf)
+            with open(pdf, "rb") as f:
+                if f.read(4) != b"%PDF":
+                    raise AssessorError("不是 PDF")
+        except AssessorError:
+            pdf.unlink(missing_ok=True)
+            return None, text, "有 Google 文件匯出不了版面，只讀文字（圖片和版面沒有看）"
+        return pdf, text, None
     if mime in EXPORT_PDF:
         dest = outdir / (stem + ".pdf")
         _save(DRIVE + "/files/%s/export?mimeType=application%%2Fpdf" % fid, dest)

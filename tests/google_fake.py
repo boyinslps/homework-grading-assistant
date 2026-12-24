@@ -100,6 +100,8 @@ class Fake:
         if not info:
             return {}, 404
         if path.endswith("/export"):
+            if query.get("mimeType") == ["application/pdf"] and info["mimeType"].endswith(".document"):
+                return (info["pdf"], 200) if "pdf" in info else ({}, 403)
             self.downloads.append(fid)
             return b"\xef\xbb\xbf" + info["text"].encode("utf-8"), 200
         if query.get("alt") == ["media"]:
