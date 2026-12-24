@@ -3,6 +3,7 @@
 本模組會碰到姓名與檔名，只給 finder 用，MCP 程序不可 import。
 """
 import csv
+import hashlib
 import io
 import re
 import time
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from . import connections
 from .adapters import _build
-from .common import AssessorError
+from .common import AssessorError, batch_dir, read_json, write_json
 
 NO_CLASS = "未分班"
 _HAN = "㐀-鿿"
@@ -57,7 +58,7 @@ def find_class(text: str):
     return None, ""
 
 
-CANVA_LINK = re.compile(r"https://(?:canva\.link|www\.canva\.com/design)/[A-Za-z0-9_\-/?=&%.]+")
+CANVA_LINK = re.compile(r"https://(?:canva\.link|(?:www\.)?canva\.com/design)/[A-Za-z0-9_\-/?=&%.]+")
 # 學習單裡交 Canva 作品的：代號 → (資料夾名稱, 要下載的格式)
 WORK_SHEETS = {"g4-L08": ("旅遊手冊", "pdf"), "g5-L12": ("行動影片", "mp4"), "g5-L12-fri": ("行動影片", "mp4")}
 
@@ -76,12 +77,44 @@ def works_folder(class_name: str, sheet: str) -> Path:
     return connections.inbox() / ("%s %s" % (class_name, title))
 
 
-def works_file(class_name: str, sheet: str, seat) -> Path | None:
+# 每個下載資料夾有一個 .links.json：{檔名主幹: 下載時用的連結雜湊}。連結換了就重抓。
+def link_id(url: str) -> str:
+    return hashlib.sha256(str(url).encode("utf-8")).hexdigest()
+
+
+def current_work(folder: Path, stem: str, url: str) -> Path | None:
+    """這個連結已經抓下來的檔案；沒抓過或連結換了回 None。沒有紀錄的檔案（老師自己放的）照用。"""
+    found = next((p for p in (folder / (stem + e) for e in (".mp4", ".pdf")) if p.is_file()), None)
+    if not found or (read_json(folder / ".links.json", {}) or {}).get(stem) not in (None, link_id(url)):
+        return None
+    return found
+
+
+def record_work(folder: Path, stem: str, url: str, path: str):
+    """新檔下載成功之後才呼叫：記下連結，拿掉舊的另一種格式。"""
+    for ext in (".mp4", ".pdf"):
+        if (old := folder / (stem + ext)) != Path(path):
+            old.unlink(missing_ok=True)
+    record = read_json(folder / ".links.json", {}) or {}
+    record[stem] = link_id(url)
+    write_json(folder / ".links.json", record)
+
+
+def works_file(class_name: str, sheet: str, seat, url: str) -> Path | None:
     if not str(seat).isdigit():
         return None
-    stem = "%s%02d" % (class_name, int(seat))
-    found = (works_folder(class_name, sheet) / (stem + ext) for ext in (".mp4", ".pdf"))
-    return next((p for p in found if p.is_file()), None)
+    return current_work(works_folder(class_name, sheet), "%s%02d" % (class_name, int(seat)), url)
+
+
+def batch_works(batch: str) -> Path:
+    """Classroom、資料夾來源的連結作品下載到批次裡（只在本機 data）。"""
+    return batch_dir(batch) / "artwork"
+
+
+def work_format(title: str) -> str:
+    if re.search("影片|短片", title):
+        return "mp4"
+    return "pdf" if re.search("手冊|簡報|海報|文件|報告", title) else "auto"
 
 
 def canon_class(name) -> str:

@@ -6,10 +6,8 @@ from urllib.parse import urlsplit
 MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 PDF = b"%PDF-1.4\n%fake\n"
 
-LOGIN = """<title>登入</title><button>登入</button><button>註冊</button>
-<script>setTimeout(() => { %s }, 800)</script>"""
+LOGIN = """<title>登入</title><button>登入</button><button>註冊</button>"""
 HOME = """<title>首頁</title><a href="#">首頁</a><button>建立設計</button>"""
-OUT = """<title>Canva</title><button>登入</button><button>註冊</button><button>建立設計</button>"""
 VIEW = """<title>%(title)s</title>
 <button role="menuitem" onclick="d.hidden=false">檔案</button>
 <div id="d" hidden><button role="menuitem" onclick="p.hidden=false">下載</button></div>
@@ -37,7 +35,7 @@ PANELS = {
 
 class Fake:
     def __init__(self):
-        self.seen = []
+        self.seen, self.cookies = [], []   # cookies：帶著登入來看首頁或登入頁的要求
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -49,13 +47,25 @@ class Fake:
                 path = url.path
                 fake.seen.append(path)
                 headers, body = {"Content-Type": "text/html; charset=utf-8"}, ""
-                if path == "/login":
-                    body = LOGIN % {"ok": "location.href='/'", "close": "window.close()",
-                                    "out": "location.href='/out'"}.get(url.query, "")
+                cookie = self.headers.get("Cookie") or ""
+                if path in ("/", "/login") and "canva=1" in cookie:
+                    fake.cookies.append(cookie)
+                if path == "/login" and url.query == "blocked":
+                    body = "<title>請稍候</title>"
+                elif path == "/login" and url.query == "blank":
+                    body = "<title>?</title>"
+                elif path == "/login" and "canva=1" in cookie:     # 登入過了就跳首頁
+                    self.send_response(302)
+                    self.send_header("Location", "/")
+                    self.end_headers()
+                    return
+                elif path == "/login" and url.query == "ok":       # 當作老師登入成功
+                    headers["Set-Cookie"] = "canva=1; Max-Age=86400; Path=/; HttpOnly"
+                    body = HOME
+                elif path == "/login":
+                    body = LOGIN
                 elif path == "/":
                     body = HOME
-                elif path == "/out":
-                    body = OUT
                 elif path.startswith("/file/"):
                     ext = path.rsplit("/", 1)[1]
                     body = {"mp4": MP4, "pdf": PDF}.get(ext, b"\x89PNG\r\n\x1a\n")

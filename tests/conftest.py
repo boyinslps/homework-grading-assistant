@@ -44,6 +44,8 @@ def env(tmp_path, monkeypatch):
         (rubrics / f"{kind}.json").write_text(json.dumps(rubric(kind), ensure_ascii=False), "utf-8")
     monkeypatch.setenv("ASSESSOR_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("ASSESSOR_RUBRICS", str(rubrics))
+    monkeypatch.setenv("ASSESSOR_CONFIG", str(tmp_path / "config.json"))
+    monkeypatch.setenv("ASSESSOR_PLATFORM_CANDIDATES", "")  # 測試絕不可讀到這台電腦真的評分平台
     monkeypatch.setenv("ASSESSOR_OCR_PYTHON", str(tmp_path / "沒有這個.exe"))  # 預設當作沒有 OCR
     ingest.set_transcriber(None)
     return tmp_path

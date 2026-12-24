@@ -67,7 +67,8 @@ def do_prepare(p) -> dict:
     from . import finder
     r = finder.prepare(p["key"], p.get("class_name"), p.get("rubric_id"))
     names = _names(r["batch"])
-    out = _pick(r, "batch", "works", "ready", "to_fetch", "unreadable", "not_submitted", "unmatched", "done", "total", "remaining")
+    out = _pick(r, "batch", "works", "ready", "to_fetch", "unreadable", "not_submitted", "unmatched", "done", "total", "remaining",
+                "canva_pending")
     out.update(title=_title(r.get("title")), class_name=_title(r.get("class_name")),
                rubric=_pick(r["rubric"], "id", "title") if r.get("rubric") else None,
                notes=list(dict.fromkeys(scrub(n, names) for n in r.get("notes") or []))[:8])

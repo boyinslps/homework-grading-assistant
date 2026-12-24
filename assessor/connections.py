@@ -91,9 +91,19 @@ def set_folder(path) -> dict:
     return status()
 
 
+def _platform_candidates() -> list[Path]:
+    """沒指定評分平台資料夾時，只看這幾個固定位置（不掃硬碟）。環境變數只給測試換掉。"""
+    given = os.environ.get("ASSESSOR_PLATFORM_CANDIDATES")
+    if given is not None:
+        return [Path(p) for p in given.split(os.pathsep) if p]
+    return [ROOT / "評分平台", ROOT.parent / "評分平台", ROOT.parent.parent / "自動化教案生成工作流" / "評分平台"]
+
+
 def platform_dir() -> Path | None:
     value = config().get("platform_dir")
-    return Path(value) if value and Path(value).is_dir() else None
+    if value:
+        return Path(value) if Path(value).is_dir() else None
+    return next((p for p in _platform_candidates() if (p / "server.py").is_file()), None)
 
 
 def set_platform_dir(path) -> dict:
@@ -228,9 +238,73 @@ def google_callback(params: dict) -> dict:
     return status()
 
 
+# ---------- 沿用評分平台的 Google 授權：需要時才讀它的 config.json，絕不寫、不複製、不撤銷 ----------
+
+BORROWED_EXPIRED = "沿用的 Google 授權過期了，請到評分平台重新授權"
+DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+_borrowed: dict = {}  # 只放記憶體：{"key", "access", "expires", "dead"}
+
+
+def _platform_google() -> dict | None:
+    directory = platform_dir()
+    if not directory:
+        return None
+    try:
+        cfg = json.loads((directory / "config.json").read_text("utf-8-sig"))
+        token = cfg["google_token"]
+        out = {"client_id": cfg["google_client_id"], "client_secret": cfg["google_client_secret"],
+               "refresh": token["refresh_token"], "access": token.get("access_token"),
+               "expires": float(token.get("expires_at") or 0), "scope": str(token.get("scope") or "")}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not all(out[k] and isinstance(out[k], str) for k in ("client_id", "client_secret", "refresh")):
+        return None
+    out["key"] = hashlib.sha256(out["refresh"].encode("utf-8")).hexdigest()  # 重新授權就會換
+    return out
+
+
+def google_borrowed() -> dict | None:
+    """這裡沒有自己連過，而且評分平台有授權時，回傳那一份。"""
+    return None if (_secrets().get("token") or {}).get("refresh") else _platform_google()
+
+
+def google_drive_missing() -> bool:
+    borrowed = google_borrowed()
+    return bool(borrowed and borrowed["scope"] and DRIVE_SCOPE not in borrowed["scope"].split())
+
+
+def _borrowed_token(borrowed: dict, timeout) -> str:
+    if _borrowed.get("key") != borrowed["key"]:
+        _borrowed.clear()
+        _borrowed["key"] = borrowed["key"]
+    if _borrowed.get("dead"):
+        raise AssessorError(BORROWED_EXPIRED)
+    for access, expires in ((_borrowed.get("access"), _borrowed.get("expires", 0)),
+                            (borrowed["access"], borrowed["expires"])):
+        if access and expires > time.time() + 90:
+            return access
+    code, data = _post(TOKEN_URL, {"grant_type": "refresh_token", "refresh_token": borrowed["refresh"],
+                                   "client_id": borrowed["client_id"], "client_secret": borrowed["client_secret"]},
+                       timeout)
+    if code != 200 or not data.get("access_token"):
+        if data.get("error") == "invalid_grant":
+            _borrowed["dead"] = True
+            raise AssessorError(BORROWED_EXPIRED)
+        raise AssessorError("Google 暫時沒有回應，請稍後再試")
+    _borrowed.update(access=data["access_token"], expires=time.time() + int(data.get("expires_in") or 3600))
+    return _borrowed["access"]
+
+
+def _borrowed_dead(borrowed) -> bool:
+    return bool(borrowed and _borrowed.get("key") == borrowed["key"] and _borrowed.get("dead"))
+
+
 def google_connected() -> bool:
     d = _secrets()
-    return bool((d.get("token") or {}).get("refresh")) and not d.get("expired")
+    if (d.get("token") or {}).get("refresh"):
+        return not d.get("expired")
+    borrowed = _platform_google()
+    return bool(borrowed) and not _borrowed_dead(borrowed)
 
 
 def access_token(timeout=60) -> str:
@@ -238,6 +312,8 @@ def access_token(timeout=60) -> str:
     d = _secrets()
     token = d.get("token") or {}
     if not token.get("refresh"):
+        if borrowed := _platform_google():
+            return _borrowed_token(borrowed, timeout)
         raise AssessorError("還沒連接 Google。請到老師頁面的設定按「連接 Google」")
     if token.get("access") and token.get("expires", 0) > time.time() + 90:
         return token["access"]
@@ -254,8 +330,11 @@ def access_token(timeout=60) -> str:
 
 
 def google_disconnect() -> dict:
-    token = (_secrets().get("token") or {}).get("refresh")
-    if token:
+    d = _secrets()
+    token = (d.get("token") or {}).get("refresh")
+    # 和評分平台用同一個用戶端時，撤銷會連評分平台的授權一起失效，只清掉這裡的
+    shared = (_platform_google() or {}).get("client_id") == d.get("client_id")
+    if token and not shared:
         try:
             _post(REVOKE_URL, {"token": token})
         except AssessorError:
@@ -290,6 +369,24 @@ def canva_lock() -> Path:
 
 def canva_login_lock() -> Path:
     return data_root() / ".canva_login.lock"
+
+
+def canva_profile_busy() -> bool:
+    """有 Edge 正在用這個設定檔（Chromium 開著時獨占 lockfile）。"""
+    lock = canva_profile() / "lockfile"
+    if not lock.exists():
+        return False
+    try:
+        with open(lock, "ab"):
+            return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def canva_forget():
+    (data_root() / "canva.json").unlink(missing_ok=True)
 
 
 def _canva_record() -> dict:
@@ -343,6 +440,8 @@ def canva_disconnect():
         if not free:
             raise AssessorError("正在下載作品，下載完再中斷")
         profile = canva_profile()
+        if canva_profile_busy():
+            raise AssessorError("Canva 的視窗還開著，先把它關掉")
         if profile.exists():
             if profile.is_symlink() or profile.is_junction() or profile.resolve().parent != data_root().resolve():
                 raise AssessorError("Canva 的資料夾位置不對，沒有刪除任何東西")
@@ -350,13 +449,16 @@ def canva_disconnect():
                 shutil.rmtree(profile)
             except OSError:
                 raise AssessorError("刪不掉，請把工具開的 Edge 視窗全部關掉再試") from None
-        (data_root() / "canva.json").unlink(missing_ok=True)
+        canva_forget()
 
 
 def status() -> dict:
     d = _secrets()
     token = d.get("token") or {}
-    if token.get("refresh") and not d.get("expired") and token.get("expires", 0) <= time.time():
+    borrowed = google_borrowed()
+    stale = token.get("expires", 0) <= time.time() if token.get("refresh") else \
+        bool(borrowed) and borrowed["expires"] <= time.time()
+    if stale and not d.get("expired"):
         try:
             access_token(timeout=5)  # 順便發現登入是不是過期了
         except AssessorError:
@@ -367,7 +469,8 @@ def status() -> dict:
     return {
         "folder": {"path": str(inbox()), "default": not (cfg.get("inbox_dir") or os.environ.get("ASSESSOR_INBOX"))},
         "google": {"client_set": bool(d.get("client_id")), "connected": google_connected(),
-                   "expired": bool(d.get("expired")),
+                   "expired": _borrowed_dead(borrowed) if borrowed else bool(d.get("expired")),
+                   "borrowed": bool(borrowed), "no_drive": google_drive_missing(),
                    "account": _mask_account(d.get("account")), "redirect_uri": REDIRECT_URI},
         "platform": {"dir": str(directory) if directory else "", "running": platform_running(),
                      "missing": bool(cfg.get("platform_dir")) and not directory},

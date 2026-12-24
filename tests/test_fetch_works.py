@@ -87,3 +87,21 @@ def test_mcp_never_loads_name_modules():
     code = ("import sys, assessor.mcp_server as m; bad=[n for n in ('intake','finder','classroom','identity_read')"
             " if 'assessor.'+n in sys.modules]; sys.exit(','.join(bad) or 0)")
     assert subprocess.run([sys.executable, "-c", code], cwd=str(ROOT)).returncode == 0
+
+
+def test_mcp_folder_links_one_login_and_no_links_in_replies(local):
+    folder = local / "手冊" / "501"
+    folder.mkdir(parents=True)
+    (folder / "1.url").write_text("[InternetShortcut]\nURL=https://www.canva.com/design/DAFakeSecret1/view\n", "utf-8")
+    connections.canva_mark_connected()
+    _, found = session("assistant", [("find_homework", {"query": "手冊"})], script="fake_works_server.py")
+    key = json.loads(found[0][1])["assignments"][0]["key"]
+    prepare = ("prepare_grading", {"key": key})
+    _, first = session("assistant", [prepare], script="fake_works_server.py")
+    reply = json.loads(first[0][1])
+    assert reply["canva_pending"] == 1 and 'fetch_class_works(batch="%s")' % reply["batch"] in reply["下一步"]
+    fetch = ("fetch_class_works", {"batch": reply["batch"]})
+    _, res = session("assistant", [fetch, fetch, prepare], script="fake_works_server.py")
+    assert json.loads(res[1][1])["成功"] == 1 and "prepare_grading" in res[1][1]
+    assert json.loads(res[2][1])["canva_pending"] == 0
+    assert_clean(first + res, "canva.com", str(local))

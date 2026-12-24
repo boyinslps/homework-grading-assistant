@@ -26,11 +26,12 @@ def download(jobs, report):
     for job in jobs:
         if state != "done":
             return state
-        if job["seat"] == int(os.environ.get("FAKE_FAIL", "0")):
+        if job["label"] == "%s 號" % os.environ.get("FAKE_FAIL"):
             report(job, False, "假的失敗 " + job["url"])
             continue
         ext = "pdf" if job["format"] == "pdf" else "mp4"
-        with open("%s.%s" % (job["out"], ext), "wb") as f:
+        job["file"] = "%s.%s" % (job["out"], ext)
+        with open(job["file"], "wb") as f:
             f.write(PDF if ext == "pdf" else MP4)
         report(job, True, "")
     return state

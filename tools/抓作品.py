@@ -29,15 +29,15 @@ def collect(sheet: str, class_name: str):
     return found, empty, fetched["roster"], sheet
 
 
-def fetch(a, status, save):
+def worksheet_jobs(a, status):
+    """回傳 (下載資料夾, jobs)；沒有連結回 (None, [])。"""
     sheets = [a.sheet] if a.sheet else intake.default_sheets(a.class_name)
     if not sheets:
         raise AssessorError("這個年級要指定是哪一份學習單")
     links, empty, roster, sheet = max((collect(s, a.class_name) for s in sheets), key=lambda r: len(r[0]))
     status["no_link"] = empty
     if not links:
-        status["state"] = "no_links"
-        return
+        return None, []
     folder = intake.works_folder(a.class_name, sheet)
     folder.mkdir(parents=True, exist_ok=True)
     # 名單放在作業資料夾，評量時才能把畫面上的姓名遮掉
@@ -45,15 +45,33 @@ def fetch(a, status, save):
         w = csv.writer(f)
         w.writerow(["班級", "座號", "姓名"])
         w.writerows([r["class_name"], r["seat"], r["name"]] for r in roster if r["seat"] and r["name"])
-
+    status["title"] = folder.name
     want = a.file_format or intake.WORK_SHEETS.get(sheet, ("", "auto"))[1]
-    jobs = [{"seat": s, "url": u, "out": str(folder / ("%s%02d" % (a.class_name, s))), "format": want}
-            for s, u in sorted(links.items())]
-    pending = [j for j in jobs if not intake.works_file(a.class_name, sheet, j["seat"])]
-    status.update(title=folder.name, total=len(jobs), skipped=len(jobs) - len(pending), remaining=len(pending))
+    return folder, [{"label": "%d 號" % s, "url": u, "key": u, "out": str(folder / ("%s%02d" % (a.class_name, s))),
+                     "format": want} for s, u in sorted(links.items())]
+
+
+def batch_jobs(batch):
+    """Classroom、資料夾來源這一批還沒抓的連結。"""
+    pending = finder.canva_pending(batch)
+    folder = intake.batch_works(batch)
+    if not pending:
+        return None, []
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder, [{"label": p["code"], "url": p["url"], "key": p["key"], "out": str(folder / p["code"]),
+                     "format": p["format"]} for p in pending]
+
+
+def fetch(a, status, save):
+    folder, jobs = batch_jobs(a.batch) if a.batch else worksheet_jobs(a, status)
+    if not jobs:
+        status["state"] = "done" if a.batch else "no_links"
+        return
+    pending = [j for j in jobs if not intake.current_work(folder, Path(j["out"]).name, j["key"])]
+    status.update(total=len(jobs), skipped=len(jobs) - len(pending), remaining=len(pending))
     save()
     todo = pending[:a.limit]
-    print("要下載 %d 件，存到 %s" % (len(todo), folder))
+    print("要下載 %d 件" % len(todo))
     if not todo:
         status["state"] = "done"
         return
@@ -62,13 +80,15 @@ def fetch(a, status, save):
         return
 
     def report(job, ok, why):
+        if ok:  # 新檔好了才換掉舊的
+            intake.record_work(folder, Path(job["out"]).name, job["key"], job["file"])
         status["ok" if ok else "failed"] += 1
         status["remaining"] -= 1
-        print("%d 號 %s" % (job["seat"], "完成" if ok else "失敗：" + why), flush=True)
+        print("%s %s" % (job["label"], "完成" if ok else "失敗：" + why), flush=True)
         save()
 
     with try_lock(connections.canva_lock()) as free:
-        if not free:
+        if not free or connections.canva_profile_busy():
             raise AssessorError("Canva 視窗還開著，關掉後再試一次")
         status["state"] = canva.download(todo, report)
     if status["state"] == "need_login":
@@ -77,11 +97,14 @@ def fetch(a, status, save):
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("class_name", help="班級，例如 501")
+    p.add_argument("class_name", nargs="?", help="班級，例如 501")
+    p.add_argument("--批次", dest="batch", help="抓 Classroom／收件匣這一批的連結")
     p.add_argument("--最多", dest="limit", type=int)
     p.add_argument("--學習單", dest="sheet", help="不給就照年級選：四上旅遊手冊、五上行動影片")
     p.add_argument("--格式", dest="file_format", choices=("mp4", "pdf"), help="不給就照學習單")
     a = p.parse_args(argv)
+    if not (a.class_name or a.batch):
+        p.error("要給班級或批次")
     with try_lock(data_root() / ".works.lock") as got:
         if not got:
             print("已經有一個下載在跑，等它做完")
