@@ -72,15 +72,26 @@ def _page_title(url: str) -> str:
 
 
 def _worksheets() -> list[dict]:
-    """[{id,title,url,category}]：評分平台的 worksheets.json；沒有就讀資料庫的 worksheets 集合。"""
+    """[{id,title,url,category}]：評分平台的 worksheets.json 加上資料庫 worksheets 集合裡登記的（平台那份常常不完整）。"""
     data = None
     directory = connections.platform_dir()
     if directory:
         data = read_json_quiet(directory / "worksheets.json")
     data = data or readers.platform_get("/worksheets.json")
-    if data and data.get("worksheets"):
-        return [w for w in data["worksheets"] if w.get("id")]
-    return readers.firebase_worksheets()
+    listed = [w for w in (data or {}).get("worksheets") or [] if w.get("id")]
+    try:
+        stored = readers.firebase_worksheets()
+    except Exception:  # noqa: BLE001  資料庫讀不到時，至少給平台那份
+        if not listed:
+            raise
+        stored = []
+    known = {w["id"]: w for w in listed}
+    for w in stored:
+        if w["id"] in known:
+            known[w["id"]].setdefault("title", w["title"])
+        else:
+            listed.append(w)
+    return listed
 
 
 def read_json_quiet(path: Path):
