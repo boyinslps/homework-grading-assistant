@@ -171,6 +171,24 @@ def test_worksheet_database(tmp_path, monkeypatch):
     assert finder.prepare(found[0]["key"], "620")["batch"] == out["batch"]
 
 
+def test_worksheets_merge_platform_file_and_database(tmp_path, monkeypatch):
+    """平台的 worksheets.json 不完整時，資料庫裡登記的學習單也要列出來；資料庫讀不到就只給平台那份。"""
+    platform = tmp_path / "平台"
+    platform.mkdir()
+    (platform / "worksheets.json").write_text(json.dumps({"worksheets": [{"id": "g5-L01", "title": "平台的名稱"}]}),
+                                              "utf-8")
+    monkeypatch.setattr(connections, "platform_dir", lambda: platform)
+    monkeypatch.setattr(finder.readers, "firebase_worksheets",
+                        lambda: [{"id": "g5-L01", "title": "資料庫的名稱"}, {"id": "g5-L02", "title": "只在資料庫"}])
+    assert [(w["id"], w["title"]) for w in finder._worksheets()] == [("g5-L01", "平台的名稱"), ("g5-L02", "只在資料庫")]
+
+    def down():
+        raise AssessorError("讀不到")
+
+    monkeypatch.setattr(finder.readers, "firebase_worksheets", down)
+    assert [w["id"] for w in finder._worksheets()] == ["g5-L01"]
+
+
 @pytest.mark.parametrize("files, expect_note", [(2, True), (1, False)])
 def test_whole_batch_render_failure_is_reported_and_retried(local, monkeypatch, files, expect_note):
     from pptx import Presentation
