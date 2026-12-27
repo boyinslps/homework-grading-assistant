@@ -1905,7 +1905,7 @@ function semDraw(main) {
   const head = h("tr", null, h("th", { class: "sem-who" }, h("span", { class: "sem-seat" }, "座號"), "姓名"),
     d.columns.map(semHead), h("th", { class: "sem-lost" }, "缺交"), h("th", { class: "sem-total" }, "學期成績"));
   const body = d.rows.map((r) => h("tr", { "data-seat": r.seat },
-    h("th", { class: "sem-who", scope: "row" }, h("span", { class: "sem-seat" }, r.seat), r.name),
+    h("th", { class: "sem-who", scope: "row" }, h("span", { class: "sem-seat", title: r.unlisted ? "班級名單上沒有這個帳號" : null }, r.unlisted ? "名單外" : r.seat), r.name),
     d.columns.map((c) => h("td", { "data-col": c.id }, semCell(r, c))),
     h("td", { class: "sem-lost" }), h("td", { class: "sem-total" })));
   const foot = h("tr", { class: "sem-mean" }, h("th", { class: "sem-who", scope: "row" }, h("span", { class: "sem-seat" }), "班平均"),

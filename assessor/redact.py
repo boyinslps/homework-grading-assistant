@@ -25,6 +25,15 @@ _PATTERNS = [
 ]
 
 
+# 班級座號旁邊、單獨成行的名字：學生打錯字或名單沒有的名字，比對不到也要遮
+_HAN_NAME = r"[㐀-鿿]{2,4}"
+_NEAR_SEAT = [
+    (re.compile(rf"((?:^|[\r\n])[ \t　]*〔(?:班級|座號)〕[ \t　]*[0-9０-９]{{0,2}}[ \t　]*)(?!同學){_HAN_NAME}(?=[ \t　]*(?:$|[\r\n]))"), rf"\1{NAME_MARK}"),
+    (re.compile(rf"(^|[\r\n])([ \t　]*){_HAN_NAME}(?=[ \t　]*〔(?:班級|座號)〕[ \t　]*[0-9０-９]{{0,2}}[ \t　]*(?:$|[\r\n]))"),
+     rf"\1\2{NAME_MARK}"),
+]
+
+
 def name_tokens(names) -> list[str]:
     """全名加上去姓的名（兩個字以上才換）；長的排前面。"""
     out = set()
@@ -57,6 +66,8 @@ def mask(text: str, names, extra=()) -> str:
         if token.isascii():
             pat = rf"(?<![A-Za-z]){pat}(?![A-Za-z])"
         text = re.sub(pat, NAME_MARK, text, flags=re.I)
+    for pat, mark in _NEAR_SEAT:
+        text = pat.sub(mark, text)
     return text
 
 

@@ -433,6 +433,30 @@ def _cell(data: _Data, column: dict, class_name: str, seat: str, work: dict | No
     return made(None, "none", "missing")
 
 
+def _settle(people: dict, roster: dict) -> dict:
+    """帳號沒寫座號的人併回名單座號：姓名相同，或三個字以上只差一個字；那個座號要還沒有作品，而且只有一種可能。"""
+    out = {s: r for s, r in people.items() if s in roster}
+    others = {s: r for s, r in people.items() if s not in roster}
+
+    def alike(a: str, b: str) -> bool:
+        return a == b or (len(a) == len(b) >= 3 and sum(x != y for x, y in zip(a, b)) == 1)
+
+    for same in (True, False):  # 先認完全相同的
+        claims = {}
+        for seat, row in others.items():
+            name = re.sub(r"\s+", "", str(row.get("name") or ""))
+            if not name or not row.get("has_work"):
+                continue
+            free = [s for s, n in roster.items() if not (out.get(s) or {}).get("has_work")
+                    and (n == name if same else alike(name, n))]
+            if len(free) == 1:
+                claims.setdefault(free[0], []).append(seat)
+        for seat, who in claims.items():
+            if len(who) == 1:
+                out[seat] = others.pop(who[0])
+    return {**out, **others}
+
+
 def _build(data: _Data, class_name: str) -> dict:
     cfg = data.cfg
     group = _group_of(cfg, class_name)
@@ -441,6 +465,10 @@ def _build(data: _Data, class_name: str) -> dict:
     names = {}
     for p in (data.snapshot.get("roster") or {}).get(class_name) or []:
         names[sources._seat(p.get("seat"))] = str(p.get("name") or "")
+    listed = set(names)
+    if listed:
+        roster = {s: re.sub(r"\s+", "", n) for s, n in names.items() if n}
+        works = {c: _settle(people, roster) for c, people in works.items()}
     for people in works.values():
         for seat, row in people.items():
             if not names.get(seat):
@@ -452,6 +480,11 @@ def _build(data: _Data, class_name: str) -> dict:
     rows = [{"seat": seat, "name": names[seat],
              "cells": {c["id"]: _cell(data, c, class_name, seat, works[c["id"]].get(seat)) for c in group["columns"]}}
             for seat in order]
+    if listed:  # 名單外的帳號：完全沒有東西的（多半是重複帳號）不列
+        rows = [r for r in rows if r["seat"] in listed
+                or any(c["state"] != "missing" for c in r["cells"].values())]
+        for r in rows:
+            r["unlisted"] = r["seat"] not in listed
     columns = [{"id": c["id"], "title": c["title"], "weight": c["weight"], "include": c["include"],
                 "present": any(r["cells"][c["id"]]["score"] is not None for r in rows)} for c in group["columns"]]
     for row in rows:
@@ -514,7 +547,7 @@ def _write_sheet(ws, view: dict, missing: dict):
         _put(ws, 2, first + i, column["weight"], True, "EEF1F6")
     for n, row in enumerate(view["rows"]):
         r = 4 + n
-        _put(ws, r, 1, int(row["seat"]) if row["seat"].isdigit() else row["seat"])
+        _put(ws, r, 1, "名單外" if row.get("unlisted") else int(row["seat"]) if row["seat"].isdigit() else row["seat"])
         _put(ws, r, 2, row["name"], align="left")
         for i, column in enumerate(columns):
             _put(ws, r, first + i, _value(row["cells"][column["id"]], column, missing))

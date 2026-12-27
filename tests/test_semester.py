@@ -400,3 +400,30 @@ def test_routes():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def person(name, work=True):
+    return {"name": name, "has_work": work}
+
+
+def test_account_without_seat_goes_back_to_roster_seat():
+    roster = {"1": "甲測試", "2": "乙小明", "3": "丙小華", "4": "丁小華"}
+    people = {"1": person("甲測試"), "無a": person("乙小名"), "無b": person("戊小華"), "無c": person("甲測試")}
+    got = semester._settle(people, roster)
+    assert got["2"]["name"] == "乙小名"            # 只差一字、座號空著
+    assert "3" not in got and "4" not in got        # 有兩種可能就不猜
+    assert got["1"] is people["1"] and "無c" in got  # 座號已經有作品就不蓋掉
+    assert "無b" in got
+
+
+def test_two_accounts_claiming_one_seat_are_not_guessed():
+    got = semester._settle({"無a": person("乙小名"), "無b": person("乙小朋")}, {"2": "乙小明"})
+    assert set(got) == {"無a", "無b"}
+
+
+def test_unlisted_rows(monkeypatch):
+    batch, _ = make_batch(judged=("1", "2"))
+    config([column("a", batches={"601": batch})])
+    snapshot({}, {"601": [("1", "甲測試")], "602": []})
+    view = semester.table("601")
+    assert [(r["seat"], r["unlisted"]) for r in view["rows"]] == [("1", False), ("2", True)]  # 沒東西的名單外帳號不列
