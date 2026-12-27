@@ -399,3 +399,42 @@ table.plain th { font-size: 13px; color: var(--ink-3); }
 .row.fx-moving { position: relative; background: var(--panel); }
 .row.fx-moving[aria-current="true"] { background: var(--select); }
 .tbody .tr.fx-lead, .row.fx-lead { z-index: 2; }
+
+/* ── 學期成績 ── */
+.sem-classes { grid-template-columns: repeat(var(--n), minmax(56px, 1fr)); width: auto; justify-self: center; }
+.sem-points { width: 64px; }
+.toolbar .tb-end .dim { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.toolbar .tb-end { gap: 8px; }
+.toolbar .tb-end .primary { height: 36px; min-width: 88px; }
+.toolbar h1.switcher:hover { background: none; }
+.menu.books.sem-grades { left: 160px; }
+.sem-none { user-select: text; }
+.sem-sheet { flex: 0 1 auto; width: fit-content; max-width: 100%; }
+table.sem { border-collapse: separate; border-spacing: 0; }
+.sem th, .sem td { border-bottom: 1px solid var(--hair); padding: 2px 8px; background: var(--content); text-align: center; height: 34px; font-weight: 400; }
+.sem thead th { position: sticky; top: 0; z-index: 2; vertical-align: bottom; padding: 8px; border-bottom-color: var(--hair-strong); width: 128px; min-width: 128px; }
+.sem tfoot th, .sem tfoot td { position: sticky; bottom: 0; z-index: 2; border-top: 1px solid var(--hair-strong); border-bottom: 0; color: var(--ink-2); font-weight: 600; }
+.sem .sem-who { position: sticky; left: 0; z-index: 1; text-align: left; white-space: nowrap; width: 180px; min-width: 180px; border-right: 1px solid var(--hair); }
+.sem .sem-seat { display: inline-block; width: 24px; margin-right: 10px; text-align: right; font-size: 13px; color: var(--ink-3); }
+.sem .sem-lost { width: 56px; min-width: 56px; color: var(--ink-2); }
+.sem .sem-total { position: sticky; right: 0; z-index: 1; width: 96px; min-width: 96px; font-weight: 600; font-size: 17px; border-left: 1px solid var(--hair); }
+.sem thead .sem-who, .sem thead .sem-total, .sem tfoot .sem-who, .sem tfoot .sem-total { z-index: 3; }
+.sem thead .sem-total, .sem thead .sem-lost { font-size: 13px; font-weight: 600; }
+.sem tbody tr:hover > * { background: var(--panel); }
+.sem-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; line-height: 1.35; margin-bottom: 4px; text-wrap: balance; }
+.sem-set { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.sem-set input.num { width: 60px; }
+.sem-share { min-width: 40px; font-size: 13px; color: var(--ink-2); text-align: left; white-space: nowrap; }
+.sem label { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 13px; color: var(--ink-2); }
+.sem label input { min-height: 0; }
+.sem .off, .sem td.off .sem-score { color: var(--ink-3); }
+.sem-score { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 56px; height: 28px; padding: 0 8px; border-radius: 6px; }
+.sem-score:hover { background: var(--wash-2); }
+.sem-score.mine { font-weight: 700; }
+.sem-score .ico { width: 12px; height: 12px; color: var(--ink-3); }
+.sem .sem-input { width: 72px; min-height: 28px; height: 28px; padding: 0 6px; text-align: center; }
+.sem-review { display: inline-flex; align-items: center; }
+.sem-dot { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; }
+.sem-dot i { width: 10px; height: 10px; border-radius: 999px; background: var(--amber); box-shadow: 0 0 0 1px var(--amber-ink); }
+.sem-dot:hover { background: var(--amber-soft); }
+.sem-review .sem-score { min-width: 28px; }

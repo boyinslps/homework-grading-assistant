@@ -35,18 +35,23 @@ def _clean(value) -> str:
 
 # ---------- Excel ----------
 
+def put_value(cell, value):
+    """字串一律當純文字，不讓 = 開頭變公式。"""
+    if isinstance(value, str):
+        text = _clean(value)
+        cell.value = text
+        cell.data_type = "s"
+        if text.lstrip().startswith(("=", "+", "-", "@")):
+            cell.quotePrefix = True
+    else:
+        cell.value = value
+
+
 def _sheet(ws, header, rows, widths):
     for r, values in enumerate([header, *rows], 1):
         for c, value in enumerate(values, 1):
             cell = ws.cell(r, c)
-            if isinstance(value, str):
-                text = _clean(value)
-                cell.value = text
-                cell.data_type = "s"  # 一律純文字，不讓 = 開頭變公式
-                if text.lstrip().startswith(("=", "+", "-", "@")):
-                    cell.quotePrefix = True
-            else:
-                cell.value = value
+            put_value(cell, value)
             cell.alignment = Alignment(vertical="top", wrap_text=True)
             if r == 1:
                 cell.font = Font(bold=True, color="1E293B")
