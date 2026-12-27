@@ -32,6 +32,16 @@ SAVE_AS = {".odt": "docx", ".pages": "docx 或 PDF", ".rtf": "docx", ".key": "pp
            ".pub": "PDF", ".numbers": "PDF"}
 
 
+def _pieces(text: str) -> list[str]:
+    """盡量在換行處切成每段不超過 MAX_SECTION_CHARS 字；沒有換行才硬切。"""
+    out = []
+    while len(text) > MAX_SECTION_CHARS:
+        cut = text.rfind("\n", 1, MAX_SECTION_CHARS) + 1 or MAX_SECTION_CHARS
+        out.append(text[:cut])
+        text = text[cut:]
+    return [p for p in [*out, text] if p.strip()]
+
+
 def format_problem(path) -> str | None:
     """有轉接器認得回傳 None；否則回傳給老師看的一句話（不含檔名）。"""
     if for_path(path):
@@ -181,10 +191,14 @@ def _write(d: Path, code, content, used, paths, texts, notes, names, extra, old)
     layouts = {}
     problems = list(dict.fromkeys(notes + content.problems))
     segments = []
+    parts = []
     for section in content.sections:
         text, _ = ingest._strip_images(str(section.text or ""))
-        if not text:
-            continue
+        if len(text) > MAX_SECTION_CHARS and not section.rows:  # 長文分段讀完；先遮姓名再切，名字才不會被切開
+            parts += [(section, piece) for piece in _pieces(mask(text))]
+        elif text:
+            parts.append((section, text))
+    for section, text in parts:
         if len(segments) >= MAX_SECTIONS:
             problems.append("文字太多，後面的沒有讀")
             break

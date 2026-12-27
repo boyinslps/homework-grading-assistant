@@ -366,8 +366,8 @@ def _empty_work(batch: str, code: str) -> bool:
         return True
     # 分題作答全部空白也會標成讀不到；其他原因的讀不到不猜
     problems = package.get("problems") or []
-    return bool(package.get("qids") and problems
-                and all(re.search("沒有作答內容|抽不到任何文字", str(p)) for p in problems))
+    return bool((package.get("qids") or "文件是空白的" in str(problems)) and problems
+                and all(re.search("沒有作答內容|抽不到任何文字|文件是空白的|只有存檔", str(p)) for p in problems))
 
 
 def _from_batch(batch: str, row: dict) -> tuple[str, float | None]:

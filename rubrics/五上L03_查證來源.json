@@ -1,0 +1,70 @@
+{
+ "version": 1,
+ "kind": "any",
+ "draft": true,
+ "status": "draft",
+ "scale": {
+  "min": 80,
+  "max": 100
+ },
+ "id": "g5-l03-source",
+ "title": "五上 L03 查證來源",
+ "match": [],
+ "assignment_ids": [
+  "g5-L03"
+ ],
+ "context": "學生看三個網站，各寫一格：實際去查證這個網站的來源，寫下查到什麼、自己的判斷理由。只評 site1_whereproof、site2_whereproof、site3_whereproof 三格，其他題不評。寫出查到的事，或說出為什麼可信／不可信，其中一樣就給分。給分從寬：學生有寫、意思對就給分，錯字、句子不完整不扣分。",
+ "items": [
+  {
+   "id": "s1",
+   "qid": "site1_whereproof",
+   "title": "網站 1",
+   "mode": "checklist",
+   "points": 7,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "寫出查到什麼，或判斷可信不可信的理由",
+     "points": 7,
+     "label": "寫出網站 1 的查證內容"
+    }
+   ]
+  },
+  {
+   "id": "s2",
+   "qid": "site2_whereproof",
+   "title": "網站 2",
+   "mode": "checklist",
+   "points": 7,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "寫出查到什麼，或判斷可信不可信的理由",
+     "points": 7,
+     "label": "寫出網站 2 的查證內容"
+    }
+   ]
+  },
+  {
+   "id": "s3",
+   "qid": "site3_whereproof",
+   "title": "網站 3",
+   "mode": "checklist",
+   "points": 6,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "寫出查到什麼，或判斷可信不可信的理由",
+     "points": 6,
+     "label": "寫出網站 3 的查證內容"
+    }
+   ]
+  },
+  {
+   "id": "advice",
+   "title": "給學生的話",
+   "mode": "feedback",
+   "points": 0
+  }
+ ]
+}

@@ -215,3 +215,14 @@ def test_thumb_and_sheet_follow_page_count(work, tmp_path):
         assert im.size == (480, 300)
     with Image.open(d / "sheet.jpg") as im:
         assert im.width == 1536 and im.height < 450     # 三張排一列，沒有空列
+
+
+def test_long_text_is_split_not_cut():
+    """超長網址不會把後面的內容擠掉；姓名剛好落在切點也遮得到。"""
+    from assessor.adapters import _build
+
+    text = "來源：https://example.test/" + "a" * 2500 + "\n台詞：章魚有三顆心臟\n" + "字" * 1950 + "王小明" + "尾" * 100
+    pieces = _build._pieces(text)
+    assert "".join(pieces) == text and all(len(p) <= _build.MAX_SECTION_CHARS for p in pieces)
+    assert any("台詞：章魚有三顆心臟" in p for p in pieces)
+    assert _build._pieces("短") == ["短"]
