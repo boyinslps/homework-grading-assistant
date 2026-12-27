@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import api, export, rubric, store, scoring, twins
+from . import api, export, rubric, semester, store, scoring, twins
 from .common import FRAME_RE, ROOT, AssessorError, data_root, rubrics_dir
 
 HOST, PORT = "127.0.0.1", 8795
@@ -686,6 +686,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(work_view(batch, code))
             if path == "/api/overview":
                 return self._json(overview())
+            if path == "/api/semester":
+                return self._json(semester.table(q.get("class") or None))
             if path == "/api/pulse":
                 return self._json({"stamp": pulse()})
             if path == "/api/canva_state":
@@ -906,7 +908,38 @@ def _to_platform(server, b):
     return export.to_platform(_field(b, "batch"))
 
 
-ACTIONS = {"/api/open_export": _open_export, "/api/open_folder": _open_folder, "/api/set_folder": _set_folder, "/api/set_platform": _set_platform,
+def _semester_column(server, b):
+    semester.update_column(_field(b, "group"), _field(b, "column"), b.get("weight"), b.get("include"))
+    return {}
+
+
+def _semester_missing(server, b):
+    semester.set_missing(_field(b, "mode"), b.get("score"))
+    return {}
+
+
+def _semester_score(server, b):
+    semester.set_score(_field(b, "class_name"), _field(b, "seat"), _field(b, "column"), b.get("score"))
+    return {}
+
+
+def _semester_refresh(server, b):
+    return semester.refresh_snapshot()
+
+
+def _semester_export(server, b):
+    classes = b.get("classes")
+    if not isinstance(classes, list):
+        raise AssessorError("格式不對")
+    path = semester.export_semester([str(c) for c in classes])
+    fid = secrets.token_urlsafe(16)
+    server.downloads[fid] = (path, XLSX)
+    return {"files": [{"id": fid, "name": path.name}], "folder": str(export.export_dir())}
+
+
+ACTIONS = {"/api/semester_column": _semester_column, "/api/semester_missing": _semester_missing,
+           "/api/semester_score": _semester_score, "/api/semester_refresh": _semester_refresh,
+           "/api/semester_export": _semester_export, "/api/open_export": _open_export, "/api/open_folder": _open_folder, "/api/set_folder": _set_folder, "/api/set_platform": _set_platform,
            "/api/set_key": _set_key, "/api/google_connect": _google_connect,
            "/api/google_disconnect": _google_disconnect,
            "/api/canva_connect": _canva_connect, "/api/canva_disconnect": _canva_disconnect, "/api/rubric_update": _rubric_update,

@@ -144,3 +144,16 @@ def test_word_pages_carry_line_positions(env, tmp_path, monkeypatch):
     lines = [x for rows in pkg["frame_lines"].values() for x in rows]
     assert any(redact.NAME_MARK in x["t"] and x["q"] for x in lines) and NAME not in str(pkg["frame_lines"])
     assert not [p for p in pkg["problems"] if p in (ingest.COVERED, ingest.BLOCKED)]
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("我的查證\n50316林小假\n內容", "我的查證\n〔班級〕16〔姓名〕\n內容"),
+    ("林小假   50310", "〔姓名〕   〔班級〕10"),
+    ("503 16 林小假", "〔班級〕 16 〔姓名〕"),
+    ("50316 這是一句很長的內容，不可以遮掉", "〔班級〕16 這是一句很長的內容，不可以遮掉"),
+    ("第 503 頁有寫", "第 〔班級〕 頁有寫"),
+])
+def test_unlisted_name_next_to_seat_is_masked(raw, expected):
+    from assessor import redact
+    once = redact.mask(raw, ["王大明"], ["503"])
+    assert once == expected and redact.mask(once, ["王大明"], ["503"]) == once

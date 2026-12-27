@@ -179,6 +179,7 @@ function mainMenu(trigger) {
     entries.push({ icon: "eye-off", label: "先不看機器人分數", checked: S.hide, run: () => setBlind(!S.hide) });
     entries.push({ icon: "list-checks", label: "評分標準", run: () => go("rubric") });
   }
+  entries.push({ icon: "sheet", label: "學期成績", run: () => go("semester") });
   entries.push({ icon: "settings", label: "設定", run: () => go("settings") });
   openMenu(trigger, "", entries);
 }
@@ -189,7 +190,8 @@ function bookMenu(trigger) {
   const entry = (b) => ({ label: b.title, current: b.id === S.batch, run: () => go("grade", b.id) });
   const open = S.overview.batches.filter(todo);
   const rest = S.overview.batches.filter((b) => !todo(b));
-  openMenu(trigger, "books", [...open.map(entry), ...(rest.length ? ["已確認", ...rest.map(entry)] : [])]);
+  openMenu(trigger, "books", [{ label: "學期成績", icon: "sheet", run: () => go("semester") }, null,
+    ...open.map(entry), ...(rest.length ? ["已確認", ...rest.map(entry)] : [])]);
 }
 
 // ---------- 網址與畫面切換 ----------
@@ -200,6 +202,7 @@ const PAGES = { compare: "和我的分數比較", rubric: "評分標準", settin
 function readHash() {
   const [, a = "", b = ""] = location.hash.split("/");
   if (a === "settings") return { page: "settings", batch: S.batch };
+  if (a === "semester") return { page: "semester", batch: S.batch, cls: b };
   if (!/^B-[A-Z0-9]+$/.test(a)) return { page: "grade", batch: "", mode: S.mode, code: "" };
   if (PAGES[b]) return { page: b, batch: a };
   if (/^W-[A-Z0-9]+$/.test(b)) return { page: "grade", batch: a, mode: "one", code: b };
@@ -208,6 +211,7 @@ function readHash() {
 
 function hashOf(page, batch) {
   if (page === "settings") return "#/settings";
+  if (page === "semester") return "#/semester/" + S.semClass;
   if (!batch) return "#/";
   if (page !== "grade") return `#/${batch}/${page}`;
   return `#/${batch}/${S.mode === "one" && S.code ? S.code : "all"}`;
@@ -288,6 +292,7 @@ async function route() {
       if (to.page === "grade") skeleton();
     }
     S.page = to.page;
+    if (to.page === "semester") S.semClass = to.cls || S.semClass;
     if (to.code && to.code !== S.code) { S.code = to.code; S.work = null; }
     await loadView();
     if (S.mode === "one" && !to.code && S.view) S.code = S.view.works.some((w) => w.code === S.code) ? S.code : (queue()[0] || {}).code || "";
@@ -320,6 +325,7 @@ async function loadView() {
 // ---------- 工具列 ----------
 
 function drawHeader() {
+  if (S.page === "semester") { semHeader(); return; }
   const sub = S.page !== "grade";
   const current = S.overview && S.overview.batches.find((b) => b.id === S.batch);
   let start;
@@ -363,6 +369,7 @@ async function render() {
   closeMenu();
   drawHeader();
   const main = $("#main");
+  if (S.page === "semester") { await semesterPage(main); return; }
   if (S.page === "settings") { await settingsPage(main); return; }
   if (!S.view) { emptyPage(main); return; }
   if (S.page === "grade") {
@@ -1800,6 +1807,251 @@ async function toPlatform() {
   return "";
 }
 
+// ---------- 學期成績 ----------
+
+S.semClass = "";
+S.sem = null;
+
+// 和 semester.py 的 round1／total_of 是同一套算法
+const round1 = (v) => Math.floor(v * 10 + 0.5 + 1e-9) / 10;
+const semCounted = (c) => c.include && c.weight > 0 && c.present;
+const semValue = (cell, c, missing) => (cell.score !== null ? cell.score
+  : cell.state === "missing" && missing.mode === "score" && c.include && c.present ? missing.score : null);
+
+function semTotal(cells, columns, missing) {
+  let top = 0;
+  let bottom = 0;
+  for (const c of columns) {
+    const v = semCounted(c) ? semValue(cells[c.id], c, missing) : null;
+    if (v !== null) { top += v * c.weight; bottom += c.weight; }
+  }
+  return bottom ? round1(top / bottom) : null;
+}
+
+const semMean = (values) => {
+  const got = values.filter((v) => v !== null);
+  return got.length ? round1(got.reduce((a, b) => a + b, 0) / got.length) : null;
+};
+const one = (v) => (v === null ? "—" : v.toFixed(1));
+
+function semHeader() {
+  const d = S.sem;
+  const has = Boolean(d && d.group);
+  const back = h("button", { type: "button", class: "icon-btn", title: "回到作品", "aria-label": "回到作品", onclick: () => go("grade") }, icon("chevron-left"));
+  const grade = has ? h("button", { type: "button", class: "switcher", title: "換年級", "aria-haspopup": "menu", "aria-expanded": "false",
+    onclick: (e) => openMenu(e.currentTarget, "books sem-grades", d.groups.map((g) => ({ label: g.title, current: g.id === d.group.id, run: () => semClass(g.classes[0]) }))) },
+  h("span", null, d.group.title), icon("chevron-down")) : null;
+  const classes = has ? h("nav", { class: "segmented sem-classes", "aria-label": "班級", style: { "--n": String(d.group.classes.length) } },
+    d.group.classes.map((c) => h("a", { href: "#/semester/" + c, "aria-current": c === d.class_name ? "page" : null }, c))) : h("span");
+  let end = null;
+  if (has) {
+    const mode = h("select", { "aria-label": "沒交的作業", onchange: (e) => semMissing(e.target.value, null) },
+      h("option", { value: "skip" }, "沒交不列入"), h("option", { value: "score" }, "沒交以分數計"));
+    mode.value = d.missing.mode;
+    const points = d.missing.mode === "score" ? h("input", { type: "number", class: "num sem-points", min: "0", max: String(d.cap), "aria-label": "沒交算幾分",
+      value: String(d.missing.score), onchange: (e) => { if (e.target.value !== "") semMissing("score", Number(e.target.value)); } }) : null;
+    end = [mode, points ? h("span", { class: "dim" }, points, " 分") : null,
+      action("重新讀取", async () => { await call("/api/semester_refresh", {}); await semesterPage($("#main")); return "讀好了"; },
+        { title: d.read_at ? "上次讀取 " + d.read_at.replace("T", " ").slice(0, 16) : "讀評分平台的成績和名單", id: "sem-refresh" }),
+      h("button", { type: "button", class: "primary", "aria-haspopup": "menu", "aria-expanded": "false", id: "sem-export",
+        onclick: (e) => openMenu(e.currentTarget, "", [{ label: `這一班（${d.class_name}）`, icon: "sheet", run: () => run(() => semExport([d.class_name])) },
+          { label: `${d.group.title}全部班級`, icon: "sheet", run: () => run(() => semExport(d.group.classes)) }]) }, "匯出")];
+  }
+  $("#toolbar").replaceChildren(h("div", { class: "tb-start" }, back, h("h1", { class: "switcher" }, h("span", null, "學期成績")), grade), classes,
+    h("div", { class: "tb-end" }, end));
+}
+
+function semClass(name) {
+  S.semClass = name;
+  go("semester");
+}
+
+async function semesterPage(main) {
+  const here = location.hash;
+  const d = await call("/api/semester?" + qs(S.semClass ? { class: S.semClass } : {}));
+  if (location.hash !== here || S.page !== "semester") return;
+  S.sem = d;
+  S.semClass = d.class_name || "";
+  syncHash(false);
+  semHeader();
+  semDraw(main);
+}
+
+async function semMissing(mode, score) {
+  await run(async () => {
+    await call("/api/semester_missing", { mode, score });
+    return "";
+  });
+  await semesterPage($("#main"));
+}
+
+function semDraw(main) {
+  const d = S.sem;
+  S.workKey = "";
+  if (!d.group) {
+    main.className = "page";
+    main.replaceChildren(h("div", { class: "empty" }, h("h2", { class: "sem-none" }, "還沒有學期成績的設定"),
+      button("回到作品", () => go("grade"), { class: "primary" }), sign()));
+    return;
+  }
+  const old = main.querySelector(".sem-sheet");
+  const same = old && old.dataset.cls === d.class_name;
+  const at = same ? [old.scrollTop, old.scrollLeft] : [0, 0];
+  const active = document.activeElement;
+  const focus = active && active.dataset ? active.dataset.sem : null;
+  // 打到一半的格子：重畫後打開同一格，打的字不掉
+  const typed = active && active.classList.contains("sem-input") && !active.dataset.done ? active.value : null;
+  main.className = "over";
+  const head = h("tr", null, h("th", { class: "sem-who" }, h("span", { class: "sem-seat" }, "座號"), "姓名"),
+    d.columns.map(semHead), h("th", { class: "sem-lost" }, "缺交"), h("th", { class: "sem-total" }, "學期成績"));
+  const body = d.rows.map((r) => h("tr", { "data-seat": r.seat },
+    h("th", { class: "sem-who", scope: "row" }, h("span", { class: "sem-seat", title: r.unlisted ? "班級名單上沒有這個帳號" : null }, r.unlisted ? "名單外" : r.seat), r.name),
+    d.columns.map((c) => h("td", { "data-col": c.id }, semCell(r, c))),
+    h("td", { class: "sem-lost" }), h("td", { class: "sem-total" })));
+  const foot = h("tr", { class: "sem-mean" }, h("th", { class: "sem-who", scope: "row" }, h("span", { class: "sem-seat" }), "班平均"),
+    d.columns.map((c) => h("td", { "data-col": c.id })), h("td", { class: "sem-lost" }), h("td", { class: "sem-total" }));
+  const sheet = h("div", { class: "sheet sem-sheet", "data-cls": d.class_name },
+    h("table", { class: "sem" }, h("thead", null, head), h("tbody", null, body), h("tfoot", null, foot)));
+  if (!d.rows.length) {
+    main.className = "page";
+    main.replaceChildren(h("div", { class: "empty" }, h("h2", { class: "sem-none" }, "這班還沒有名單"), sign()));
+    return;
+  }
+  S.redrawing = true;
+  main.replaceChildren(...[d.read_at ? null : h("p", { class: "banner" }, "還沒讀過評分平台，按「重新讀取」"),
+    sheet, sign()].filter(Boolean));
+  S.redrawing = false;
+  sheet.scrollTop = at[0];
+  sheet.scrollLeft = at[1];
+  semNumbers();
+  const back = focus && main.querySelector(`[data-sem="${CSS.escape(focus)}"]`);
+  if (!back) return;
+  back.focus({ preventScroll: true });
+  if (typed === null) return;
+  back.click();
+  main.querySelector(".sem-input").value = typed;
+}
+
+function semHead(c) {
+  const weight = h("input", { type: "number", class: "num", min: "0", step: "any", value: String(c.weight), "data-sem": "w:" + c.id,
+    "aria-label": c.title + " 配分",
+    oninput: (e) => { const n = Number(e.target.value); if (e.target.value !== "" && n >= 0) { c.weight = n; semNumbers(); semSaveColumn(c); } },
+    onblur: (e) => { if (e.target.value === "" || Number(e.target.value) < 0) e.target.value = String(c.weight); },
+    onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } });
+  const include = h("input", { type: "checkbox", checked: c.include, "data-sem": "i:" + c.id, "aria-label": c.title + " 列入",
+    onchange: (e) => { c.include = e.target.checked; semNumbers(); semSaveColumn(c); } });
+  return h("th", { "data-col": c.id }, h("span", { class: "sem-name", title: c.title }, c.title),
+    h("span", { class: "sem-set" }, weight, h("span", { class: "sem-share" })),
+    h("label", null, include, "列入"));
+}
+
+// 只更新數字，不重畫輸入框（打字中的焦點留著）
+function semNumbers() {
+  const d = S.sem;
+  const sheet = $("#main .sem-sheet");
+  if (!sheet) return;
+  const sum = d.columns.filter(semCounted).reduce((n, c) => n + c.weight, 0);
+  for (const c of d.columns) {
+    const th = sheet.querySelector(`thead th[data-col="${CSS.escape(c.id)}"]`);
+    th.querySelector(".sem-share").textContent = semCounted(c) ? Math.round((c.weight / sum) * 100) + "%" : !c.present ? "這班沒有" : "不算";
+    th.classList.toggle("off", !semCounted(c));
+    sheet.querySelectorAll(`td[data-col="${CSS.escape(c.id)}"]`).forEach((td) => td.classList.toggle("off", !semCounted(c)));
+    sheet.querySelector(`tfoot td[data-col="${CSS.escape(c.id)}"]`).textContent = one(semMean(d.rows.map((r) => semValue(r.cells[c.id], c, d.missing))));
+  }
+  const rows = sheet.querySelectorAll("tbody tr");
+  d.rows.forEach((r, i) => {
+    r.total = semTotal(r.cells, d.columns, d.missing);
+    r.missing = d.columns.filter((c) => semCounted(c) && r.cells[c.id].state === "missing").length;
+    rows[i].querySelector(".sem-lost").textContent = r.missing || "";
+    rows[i].querySelector(".sem-total").textContent = one(r.total);
+  });
+  sheet.querySelector("tfoot .sem-total").textContent = one(semMean(d.rows.map((r) => r.total)));
+}
+
+const semTimers = {};
+function semSaveColumn(c) {
+  const body = { group: S.sem.group.id, column: c.id, weight: c.weight, include: c.include };
+  const cls = S.sem.class_name;
+  const key = body.group + "/" + c.id;
+  clearTimeout(semTimers[key]);
+  semTimers[key] = setTimeout(async () => {
+    try {
+      await call("/api/semester_column", body);
+      const d = await call("/api/semester?" + qs({ class: cls }));  // 存好後以後端為準
+      if (S.page !== "semester" || S.sem.class_name !== cls) return;
+      const active = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.sem : "";
+      for (const col of S.sem.columns) {
+        const fresh = d.columns.find((x) => x.id === col.id);
+        if (fresh && active !== "w:" + col.id) Object.assign(col, fresh);
+      }
+      S.sem.rows.forEach((r) => { const f = d.rows.find((x) => x.seat === r.seat); if (f) r.cells = f.cells; });
+      semNumbers();
+    } catch (e) { say(e.message, true); }
+  }, 400);
+}
+
+function semCell(r, c) {
+  const cell = r.cells[c.id];
+  const key = `c:${r.seat}:${c.id}`;
+  const edit = h("button", { type: "button", class: "sem-score" + (cell.origin === "teacher" ? " mine" : ""), "data-sem": key,
+    title: cell.origin === "teacher" ? "你改的，清空就恢復" : null, "aria-label": `${r.seat} 號 ${c.title} ${cell.score === null ? "沒有分數" : cell.score}`,
+    onclick: (e) => semEdit(e.currentTarget, r, c) }, cell.origin === "teacher" ? icon("pencil") : null,
+  cell.score === null ? (cell.state === "review" ? "" : "—") : String(cell.score));
+  if (cell.state !== "review") return edit;
+  return h("span", { class: "sem-review" }, h("button", { type: "button", class: "sem-dot", title: "要你決定，看作品", "aria-label": `${r.seat} 號 ${c.title} 要你決定，看作品`,
+    onclick: () => { S.mode = "one"; location.hash = `#/${cell.batch}/${cell.code}`; } }, h("i")), edit);
+}
+
+function semEdit(button, r, c) {
+  const cell = r.cells[c.id];
+  const before = cell.score === null ? "" : String(cell.score);
+  let done = false;
+  const input = h("input", { type: "number", class: "num sem-input", min: "0", max: String(S.sem.cap), step: "any", value: before,
+    "data-sem": button.dataset.sem, "aria-label": button.getAttribute("aria-label") });
+  const finish = async (save, next) => {
+    if (done || S.redrawing) return;
+    done = true;
+    input.dataset.done = "1";
+    const text = input.value.trim();
+    const cls = S.sem.class_name;
+    // 空白＝恢復原本的分數；沒改就不動
+    if (save && text !== before && !(text === "" && cell.origin !== "teacher")) {
+      await run(async () => {
+        await call("/api/semester_score", { class_name: cls, seat: r.seat, column: c.id, score: text === "" ? null : Number(text) });
+        return "";
+      });
+      if (S.page !== "semester" || S.semClass !== cls) return;
+      const active = document.activeElement;
+      const keep = active && active !== input && active.dataset ? active.dataset.sem : next || button.dataset.sem;
+      await semesterPage($("#main"));
+      const back = keep && $(`#main [data-sem="${CSS.escape(keep)}"]`);
+      if (back && (next || keep !== button.dataset.sem)) back.focus({ preventScroll: true });
+      return;
+    }
+    input.replaceWith(button);
+    const to = next && $(`#main [data-sem="${CSS.escape(next)}"]`);
+    if (to) to.focus();
+  };
+  input.addEventListener("blur", () => finish(true));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { finish(false, button.dataset.sem); }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const below = S.sem.rows[S.sem.rows.indexOf(r) + 1];
+      finish(true, below ? `c:${below.seat}:${c.id}` : button.dataset.sem);
+    }
+  });
+  button.replaceWith(input);
+  input.focus();
+  input.select();
+}
+
+async function semExport(classes) {
+  const r = await call("/api/semester_export", { classes });
+  if (await ask("已匯出", [r.files[0].name], "打開資料夾", "關閉")) await call("/api/open_export", {});
+  return "";
+}
+
 // ---------- 自動更新 ----------
 
 const typing = () => {
@@ -1824,6 +2076,10 @@ async function poll() {
 
 async function onChange() {
   S.overview = await call("/api/overview");
+  if (S.page === "semester") {
+    if (!typing() && !$("#toolbar").contains(document.activeElement)) await semesterPage($("#main"));  // 打到一半的格子由 semDraw 接回去
+    return;
+  }
   const known = S.overview.batches.some((b) => b.id === S.batch);
   if (!known) { await route(); return; }
   await loadView();
