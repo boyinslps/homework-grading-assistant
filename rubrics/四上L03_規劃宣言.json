@@ -1,0 +1,60 @@
+{
+ "version": 1,
+ "kind": "any",
+ "draft": true,
+ "status": "draft",
+ "scale": {
+  "min": 80,
+  "max": 100
+ },
+ "id": "g4-l03-plan",
+ "title": "四上 L03 規劃宣言",
+ "match": [
+  "四上 L03"
+ ],
+ "assignment_ids": [
+  "g4-L03"
+ ],
+ "context": "四年級學生規劃台南一日遊，寫一段規劃宣言：和誰去、用區域／主題／交通哪一種方式規劃、選了什麼、為什麼。只評 q4；其他題不評。給分從寬：學生有寫、意思對就給分，錯字、句子不完整不扣分。",
+ "items": [
+  {
+   "id": "q4",
+   "title": "規劃宣言",
+   "mode": "checklist",
+   "points": 20,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "寫出和誰一起去",
+     "points": 5,
+     "label": "寫出和誰去"
+    },
+    {
+     "id": "b",
+     "desc": "寫出用哪一種方式規劃（區域、主題或交通），或看得出是哪一種",
+     "points": 5,
+     "label": "寫出規劃方式"
+    },
+    {
+     "id": "c",
+     "desc": "寫出選的區域、主題或交通路線",
+     "points": 5,
+     "label": "寫出選了什麼"
+    },
+    {
+     "id": "d",
+     "desc": "寫出原因（喜歡、方便、想看什麼都算）",
+     "points": 5,
+     "label": "寫出原因"
+    }
+   ],
+   "qid": "q4"
+  },
+  {
+   "id": "advice",
+   "title": "給學生的話",
+   "mode": "feedback",
+   "points": 0
+  }
+ ]
+}

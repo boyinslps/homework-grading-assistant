@@ -1,0 +1,128 @@
+{
+ "version": 1,
+ "kind": "report",
+ "draft": true,
+ "status": "draft",
+ "scale": {
+  "min": 80,
+  "max": 100
+ },
+ "id": "g5-detective-doc",
+ "title": "五上 訊息查證小偵探（文件完整版）",
+ "match": [
+  "第七週 訊息查證小偵探"
+ ],
+ "context": "五、六年級學生選一則網傳訊息，找到查核文章，在 Google 文件寫七個欄位：我選的訊息、我怎麼找到查核文章的、查核結果、查核網址、正確資訊、為什麼這則訊息會被廣傳、如果相信的話會有什麼後果。欄位名稱是老師給的，只看學生寫的內容。寫錯欄位但找得到內容就算有寫。系統只讀得到文字，圖片由老師看。正確與否沒有把握時，照學生貼的來源從寬給。給分從寬：學生有寫、意思對就給分，錯字、句子不完整不扣分。",
+ "items": [
+  {
+   "id": "msg",
+   "title": "我選的訊息",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "說出訊息在講什麼事（照原句貼也算）",
+     "points": 3,
+     "label": "說出訊息在講什麼"
+    }
+   ]
+  },
+  {
+   "id": "how",
+   "title": "怎麼找到查核文章",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "寫出搜尋方法：搜尋的關鍵字，或以圖搜圖、智慧鏡頭、去哪個網站找",
+     "points": 3,
+     "label": "寫出怎麼找到的"
+    }
+   ]
+  },
+  {
+   "id": "res",
+   "title": "查核結果",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "寫出結果標籤或意思（錯誤、詐騙、假的、AI 做的、事實釐清等）",
+     "points": 2,
+     "label": "寫出查核結果"
+    },
+    {
+     "id": "b",
+     "desc": "有一句重點，說明為什麼",
+     "points": 1,
+     "label": "有一句重點說明"
+    }
+   ]
+  },
+  {
+   "id": "url",
+   "title": "查核網址",
+   "mode": "checklist",
+   "points": 2,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "貼了一篇查核或新聞文章的網址（不是網站首頁或搜尋頁）",
+     "points": 2,
+     "label": "貼上查核文章的網址"
+    }
+   ]
+  },
+  {
+   "id": "fact",
+   "title": "正確資訊",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "寫出正確的情況是什麼，至少一點",
+     "points": 3,
+     "label": "寫出正確資訊"
+    }
+   ]
+  },
+  {
+   "id": "why",
+   "title": "為什麼會廣傳",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "說出至少一個原因（害怕、好奇、好玩、關心家人等）",
+     "points": 3,
+     "label": "說出會廣傳的原因"
+    }
+   ]
+  },
+  {
+   "id": "risk",
+   "title": "相信的後果",
+   "mode": "checklist",
+   "points": 3,
+   "checks": [
+    {
+     "id": "a",
+     "desc": "說出相信的話會發生什麼事",
+     "points": 3,
+     "label": "說出相信的後果"
+    }
+   ]
+  },
+  {
+   "id": "advice",
+   "title": "給學生的話",
+   "mode": "feedback",
+   "points": 0
+  }
+ ]
+}
