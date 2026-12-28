@@ -1998,7 +1998,8 @@ function semCell(r, c) {
     onclick: (e) => semEdit(e.currentTarget, r, c) }, cell.origin === "teacher" ? icon("pencil") : null,
   cell.score === null ? (cell.state === "review" ? "" : "—") : String(cell.score));
   if (cell.state !== "review") return edit;
-  return h("span", { class: "sem-review" }, h("button", { type: "button", class: "sem-dot", title: "要你決定，看作品", "aria-label": `${r.seat} 號 ${c.title} 要你決定，看作品`,
+  const why = cell.reason ? `${cell.reason}（點一下看作品）` : cell.score === null ? "要你決定，看作品" : "請你看一下，點一下看作品";
+  return h("span", { class: "sem-review" }, h("button", { type: "button", class: "sem-dot", title: why, "aria-label": `${r.seat} 號 ${c.title} ${why}`,
     onclick: () => { S.mode = "one"; location.hash = `#/${cell.batch}/${cell.code}`; } }, h("i")), edit);
 }
 

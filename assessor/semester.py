@@ -380,12 +380,15 @@ def _empty_work(batch: str, code: str) -> bool:
 
 
 def _from_batch(batch: str, row: dict) -> tuple[str, float | None]:
-    """（"confirmed"|"assistant"|"review"|"blank"|"none", 分數）。blank＝空白或沒寫，不給分。"""
+    """（"confirmed"|"assistant"|"asked"|"review"|"blank"|"none", 分數）。blank＝空白或沒寫，不給分。"""
     final = row.get("final")
     if (row.get("confirmed") or row.get("teacher_total") is not None) and final is not None:
         return "confirmed", final
     if _empty_work(batch, row["code"]):
         return "blank", None
+    asked = final is not None and row.get("total") and row.get("label") == "有待確認"  # 分數算得出來，只是想請老師看一眼
+    if asked:
+        return "asked", final
     if row.get("pending") or row.get("label") in ("待評", "處理中", "讀不到", "畫面待放行", "需重評"):
         return "review", None
     if row.get("total") == 0:  # 一分都沒拿到：不可以因為換算而拿到起跳分
@@ -400,6 +403,7 @@ class _Data:
         self.cfg = load_config()
         self.snapshot = _read("快照.json", {})
         self.edits = _read("手改.json", {})
+        self.marks = _read("標記.json", {})  # {批次: {代號: 要老師看的原因}}
         self.batches = {}
 
     def people(self, batch: str, class_name: str) -> dict:
@@ -428,17 +432,20 @@ def _cell(data: _Data, column: dict, class_name: str, seat: str, work: dict | No
     origin, score = _from_batch(batch, work) if work and work.get("has_work") else ("none", None)
     if origin == "confirmed":
         return made(score, origin)
+    mark = (data.marks.get(batch) or {}).get(work["code"]) if origin in ("assistant", "asked") else None
+    look = dict(state="review", batch=batch, code=work["code"], reason=mark or "") if mark or origin == "asked" else {}
+    origin = "assistant" if origin == "asked" else origin
     sheet = column["worksheet"]
     platform = ((((data.snapshot.get("scores") or {}).get(sheet) or {}).get(class_name) or {}).get(seat) or {}) if sheet else {}
     value = _number(platform.get("score"))
     if value is not None and column.get("steps"):
         value = rubric.along(column["steps"], value)
     if column.get("regrade") and origin == "assistant":  # 這一欄統一用助手的新標準，不用平台舊分數
-        return made(score, origin)
+        return made(score, origin, **look)
     if value is not None and platform.get("origin") == "platform":
         return made(value, "platform")
     if origin == "assistant":
-        return made(score, origin)
+        return made(score, origin, **look)
     if origin == "review" and not (value is not None and column["calc"]):  # 有客觀題分數可用就不必等
         return made(None, "none", "review", batch=batch, code=work["code"])
     if value is not None and column["calc"] and platform.get("origin") == "calc" and origin != "blank":

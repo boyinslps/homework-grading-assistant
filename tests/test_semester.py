@@ -439,3 +439,17 @@ def test_regrade_and_steps():
     assert [cell(view, s)["score"] for s in "234"] == [100, 90, 95]
     config([dict(a, regrade=False)])
     assert cell(semester.table("601"), "1") == {"score": 95, "origin": "platform", "state": "ok"}
+
+
+def test_marked_work_keeps_score_and_dot():
+    batch, codes = make_batch(judged=("1", "2"), confirmed=("4",))
+    config([column("a", batches={"601": batch})])
+    snapshot({})
+    plain = cell(semester.table("601"), "1")["score"]
+    write_json(semester.folder() / "標記.json", {batch: {codes["1"]: "疑似互抄", codes["4"]: "看過了"}})
+    view = semester.table("601")
+    assert cell(view, "1") == {"score": plain, "origin": "assistant", "state": "review", "batch": batch,
+                               "code": codes["1"], "reason": "疑似互抄"}
+    assert row(view, "1")["total"] == plain and cell(view, "2")["state"] == "ok" and cell(view, "4")["state"] == "ok"
+    semester.set_score("601", "1", "a", 90)
+    assert cell(semester.table("601"), "1")["state"] == "ok"
