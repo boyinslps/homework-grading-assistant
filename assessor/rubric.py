@@ -1,6 +1,7 @@
 """規準載入、驗證、雜湊。"""
 import hashlib
 import json
+import math
 import re
 
 from .common import AssessorError, rubrics_dir
@@ -15,6 +16,24 @@ def _bad(msg):
 
 def _int(v):
     return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def check_steps(steps):
+    """分段換算 [[原始分, 換算分], …]：原始分越來越大，換算分不能倒退。"""
+    ok = isinstance(steps, list) and len(steps) >= 2 and all(
+        isinstance(p, list) and len(p) == 2 and _int(p[0]) and _int(p[1]) for p in steps)
+    if not ok or any(a[0] >= b[0] or a[1] > b[1] for a, b in zip(steps, steps[1:])):
+        _bad("steps 要是由小到大的 [原始分, 換算分]")
+
+
+def along(steps: list, value) -> int:
+    """照分段換算，中間用直線接起來，0.5 進位；超出兩端就用端點。"""
+    if value <= steps[0][0]:
+        return steps[0][1]
+    for (x0, y0), (x1, y1) in zip(steps, steps[1:]):
+        if value <= x1:
+            return math.floor(y0 + (y1 - y0) * (value - x0) / (x1 - x0) + 0.5 + 1e-9)
+    return steps[-1][1]
 
 
 def validate(r: dict) -> dict:
@@ -32,6 +51,11 @@ def validate(r: dict) -> dict:
         lo, hi = (s.get("min"), s.get("max")) if isinstance(s, dict) else (None, None)
         if not (_int(lo) and _int(hi) and lo < hi <= 100):
             _bad("scale 要是 0 到 100 的整數，且 min 小於 max")
+        if "steps" in s:
+            check_steps(s["steps"])
+            total = sum(i["points"] for i in r["items"] if isinstance(i, dict) and _int(i.get("points")))
+            if s["steps"][0] != [0, lo] or s["steps"][-1] != [total, hi]:
+                _bad("steps 要從 [0, min] 到 [原始滿分, max]")
     for key in ("match", "assignment_ids"):
         if key in r and not (isinstance(r[key], list) and all(isinstance(x, str) and x.strip() for x in r[key])):
             _bad(key + " 要是文字清單")
@@ -114,6 +138,8 @@ def final_score(r: dict, total: int) -> int | None:
     lo, hi, full = r["scale"]["min"], r["scale"]["max"], max_score(r)
     if not full:
         return None
+    if r["scale"].get("steps"):  # 有不適用的項目時滿分會變小，照比例對回去
+        return along(r["scale"]["steps"], total * r["scale"]["steps"][-1][0] / full)
     return lo + (2 * (hi - lo) * total + full) // (2 * full)
 
 

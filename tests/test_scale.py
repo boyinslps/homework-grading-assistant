@@ -158,3 +158,18 @@ def test_export_shows_only_final_in_word(batch, env, monkeypatch):
     assert table == {"項目": "表現", "長度": "做到", "檢核": "部分做到", "等級": "還沒做到"}
     body = "\n".join([p.text for p in doc.paragraphs] + [c for pair in table.items() for c in pair])
     assert "／" not in body and "30" not in body
+
+
+def test_steps_split_scores_into_three_tiers():
+    r = {"scale": {"min": 80, "max": 100, "steps": [[0, 80], [16, 89], [17, 90], [20, 91], [24, 95], [28, 100]]},
+         "items": [{"points": 20}, {"points": 8}]}
+    assert [rubric.final_score(r, n) for n in (0, 16, 17, 20, 22, 24, 26, 28)] == [80, 89, 90, 91, 93, 95, 98, 100]
+    all_ = [rubric.final_score(r, n) for n in range(29)]
+    assert all_ == sorted(all_)
+    assert rubric.final_score(dict(r, items=[{"points": 14}]), 14) == 100  # 有項目不適用時照比例
+
+
+@pytest.mark.parametrize("steps", [[[0, 80]], [[0, 80], [0, 100]], [[0, 90], [38, 80]], [[1, 80], [38, 100]], [[0, 80], [5, 100]], "x"])
+def test_bad_steps_rejected(steps):
+    with pytest.raises(AssessorError):
+        rubric.validate(dict(make_rubric("report"), scale=dict(SCALE, steps=steps)))

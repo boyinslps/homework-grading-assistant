@@ -427,3 +427,15 @@ def test_unlisted_rows(monkeypatch):
     snapshot({}, {"601": [("1", "甲測試")], "602": []})
     view = semester.table("601")
     assert [(r["seat"], r["unlisted"]) for r in view["rows"]] == [("1", False), ("2", True)]  # 沒東西的名單外帳號不列
+
+
+def test_regrade_and_steps():
+    batch, _ = make_batch(judged=("1",))
+    a = dict(column("a", batches={"601": batch}, worksheet="w-a"), regrade=True, steps=[[80, 80], [94, 90], [104, 100]])
+    config([a])
+    snapshot({"w-a": {"601": platform(s1=99, s2=104, s3=94, s4=99)}})
+    view = semester.table("601")
+    assert cell(view, "1")["origin"] == "assistant"  # 統一用助手的分數
+    assert [cell(view, s)["score"] for s in "234"] == [100, 90, 95]
+    config([dict(a, regrade=False)])
+    assert cell(semester.table("601"), "1") == {"score": 95, "origin": "platform", "state": "ok"}

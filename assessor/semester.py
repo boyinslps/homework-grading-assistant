@@ -14,7 +14,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from . import api, export, sources, store
+from . import api, export, rubric, sources, store
 from .common import AssessorError, data_root, locked, now, write_json
 
 ORIGINS = ("teacher", "confirmed", "platform", "assistant", "calc", "none")
@@ -65,6 +65,14 @@ def _number(value) -> float | int | None:
     return int(n) if n == int(n) else n
 
 
+def _steps(value) -> list | None:
+    """評分平台分數的分段換算；沒設定就照原分。"""
+    if not value:
+        return None
+    rubric.check_steps(value)
+    return value
+
+
 def load_config() -> dict:
     """沒有設定檔時回傳空的設定。"""
     raw = _read("設定.json", {})
@@ -78,7 +86,8 @@ def load_config() -> dict:
                                 "include": c.get("include") is not False,
                                 "batches": {str(k): str(v) for k, v in (c.get("batches") or {}).items() if v},
                                 "worksheet": str(c["worksheet"]) if c.get("worksheet") else None,
-                                "calc": c.get("calc") is True} for c in g.get("columns") or []]}
+                                "calc": c.get("calc") is True,
+                                "regrade": c.get("regrade") is True, "steps": _steps(c.get("steps"))} for c in g.get("columns") or []]}
                   for g in raw.get("groups") or []]
     except (KeyError, TypeError, AttributeError):
         raise AssessorError(_BROKEN % "設定.json") from None
@@ -422,11 +431,15 @@ def _cell(data: _Data, column: dict, class_name: str, seat: str, work: dict | No
     sheet = column["worksheet"]
     platform = ((((data.snapshot.get("scores") or {}).get(sheet) or {}).get(class_name) or {}).get(seat) or {}) if sheet else {}
     value = _number(platform.get("score"))
+    if value is not None and column.get("steps"):
+        value = rubric.along(column["steps"], value)
+    if column.get("regrade") and origin == "assistant":  # 這一欄統一用助手的新標準，不用平台舊分數
+        return made(score, origin)
     if value is not None and platform.get("origin") == "platform":
         return made(value, "platform")
     if origin == "assistant":
         return made(score, origin)
-    if origin == "review":
+    if origin == "review" and not (value is not None and column["calc"]):  # 有客觀題分數可用就不必等
         return made(None, "none", "review", batch=batch, code=work["code"])
     if value is not None and column["calc"] and platform.get("origin") == "calc" and origin != "blank":
         return made(value, "calc")
