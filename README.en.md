@@ -42,6 +42,10 @@ cd homework-grading-assistant
 
 The installer prints a `claude mcp add` command to register the server. Put work in `收件匣\<assignment>\<class>\`, then ask the agent to grade it.
 
+## Daily use
+
+Double-click `啟動老師介面.bat` to open the teacher page in your browser (keep the console window open). The home page shows each class; from there you can manage the student roster, review and confirm scores, edit the rubric and request re-grading, and compute class grades. Filling scores into the Tainan City grade system always shows a preview first, and you press save in that system yourself.
+
 ## Limits
 
 Grades are drafts and need teacher review. Faces, voices, nicknames and personal stories may still identify a student. Video is judged by its frames only, without speech transcription.
