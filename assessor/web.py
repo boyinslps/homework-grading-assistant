@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -1129,6 +1130,35 @@ ACTIONS = {"/api/calibrate": _calibrate, "/api/semester_column": _semester_colum
            "/api/fetch_classroom": _fetch_classroom, "/api/export": _export}
 
 
+def close_old(port: int) -> bool:
+    """關掉佔著這個埠的舊老師介面。只關指令列是 -m assessor.web 的程式，別的軟體不動。"""
+    script = ("Get-NetTCPConnection -LocalPort %d -State Listen -ErrorAction SilentlyContinue | ForEach-Object {"
+              " $p = Get-CimInstance Win32_Process -Filter \"ProcessId=$($_.OwningProcess)\";"
+              " if ($p.CommandLine -match '-m assessor\\.web( |$)') { Stop-Process -Id $p.ProcessId -Force; $p.ProcessId } }") % port
+    try:
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                              capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(done.stdout.strip())
+
+
+def _listen(port: int, replace: bool):
+    """replace：老師雙擊啟動檔時，先把舊的那個關掉再開，才會用到最新的程式。"""
+    try:
+        return Server(port)
+    except OSError:
+        if not (replace and close_old(port)):
+            raise
+    for _ in range(20):
+        time.sleep(0.25)
+        try:
+            return Server(port)
+        except OSError:
+            pass
+    return Server(port)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--open", action="store_true", help="啟動後開瀏覽器")
@@ -1136,7 +1166,7 @@ def main():
     args = ap.parse_args()
     url = "http://%s:%d/" % (HOST, args.port)
     try:
-        server = Server(args.port)
+        server = _listen(args.port, args.open)
     except OSError:
         print("%d 埠已被使用。老師介面可能已經開著：%s" % (args.port, url))
         raise SystemExit(1) from None
