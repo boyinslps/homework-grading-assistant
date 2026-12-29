@@ -125,6 +125,22 @@ function ask(title, lines, okText, cancelText = "取消") {
   });
 }
 
+// ---------- 使用流程 ----------
+
+const HELP = [
+  "平常要改作業、看成績：開「啟動老師介面.bat」，黑色視窗不要關。",
+  "1. 名單（學期初一次）：首頁右上「學生名單」，按「匯入名單」（Excel 等檔案）或「從成績系統讀名單」。可以逐筆改，按 × 刪除。",
+  "2. 請 Claude 評分：跟 Claude 說要評哪一班、哪一份作業，例如「幫我評 502 班的火山報告」。",
+  "3. 看結果、做決定：點班級，再選作業。標成「要你決定」的先處理，同樣原因的可以按「一起決定」。",
+  "4. 評分標準：在作業頁按「評分標準」。沒問題按「確認評分標準」；要改就改完按「儲存並要求重評」，再把畫面上那句話貼給 Claude。",
+  "5. 確認分數：核對後按「確認」。要送評分平台，從右上「⋯」選「送到評分平台」，再到教師端按「匯入」。",
+  "6. 全班成績：首頁「全班成績」，點進去直接看，上面可切換「平常、定期」或「單一」。「平常、定期」分第一、二、三次評量，可加入作業或平時考、填定期分數，先填一次學校規定的平常比例。「單一」直接看或填最終成績。",
+  "7. 填進成績系統：成績系統先打開「輸入階段成績」畫面，在全班成績頁按「填入成績系統」，看過「原值 → 新值」再確認。填完自己到成績系統核對，按「儲存成績」。",
+  "注意：「單一成績」會蓋過系統算出的學期成績。",
+  "注意：換班級或階段時，成績系統很可能就自動存檔上傳。按「填入成績系統」前和填完後，都先核對再切換。",
+];
+const helpButton = () => h("button", { type: "button", class: "icon-btn help-btn", title: "使用流程", "aria-label": "使用流程", onclick: () => ask("使用流程", HELP, "知道了", "") }, "？");
+
 // 換人、換頁前自己存起來，不問
 async function leave() {
   if (!dirty()) return true;
@@ -373,6 +389,54 @@ const booksOf = (cls) => S.overview.batches.filter((b) => b.classes.includes(cls
 const bookName = (b, cls) => b.title.replace(`（${cls}）`, "");
 const pill = (n) => h("em", { class: "pill" }, `${n} 人要你決定`);
 
+// 右側欄：這個年級有哪些作業、各用哪份評分標準。設定一次，Claude 照表做
+async function planDrawer(grade, gradeName) {
+  const d = await call("/api/plan?" + qs({ grade }));
+  const old = document.querySelector(".drawer-back");
+  const at = old ? old.querySelector(".drawer").scrollTop : 0;
+  if (old) old.remove();
+  const shut = () => { back.remove(); document.removeEventListener("keydown", esc); };
+  const esc = (e) => { if (e.key === "Escape") shut(); };
+  const save = (body) => run(async () => { await call("/api/plan", Object.assign({ grade }, body)); await planDrawer(grade, gradeName); return "已儲存"; });
+  const pick = (now, label) => {
+    const sel = h("select", { "aria-label": label }, h("option", { value: "" }, "還沒指定"), d.rubrics.map((r) => h("option", { value: r.id }, r.title)));
+    sel.value = now || "";
+    return sel;
+  };
+  const rows = d.rows.map((r) => {
+    const sel = pick(r.rubric_id, `${r.title} 的評分標準`);
+    sel.addEventListener("change", () => save({ title: r.title, rubric_id: sel.value }));
+    const used = d.rubrics.find((x) => x.id === r.rubric_id);
+    return h("tr", null,
+      h("th", { scope: "row" }, r.title),
+      h("td", null, sel, used ? h("details", null, h("summary", null, "看標準"),
+        h("ul", null, used.items.map((i) => h("li", null, `${i.title}（${i.points} 分）`)))) : null,
+        r.batch ? button("修改標準", () => { shut(); location.hash = `#/${r.batch}/rubric`; }, { class: "link" }) : null),
+      h("td", null, r.classes.length ? `${r.classes.length} / ${d.classes.length} 班` : "還沒抓"),
+      h("td", null, !r.planned ? button("加進作業表", () => save({ title: r.title, rubric_id: sel.value }))
+        : r.batch ? "已在表上" : button("拿掉", () => save({ title: r.title, remove: true }))));
+  });
+  const name = h("input", { "aria-label": "新作業名稱", placeholder: "新作業名稱，例如 第八週 海報" });
+  const fresh = pick("", "新作業的評分標準");
+  const sentence = `照${gradeName}作業表，抓作品並評分`;
+  const back = h("div", { class: "drawer-back", onclick: (e) => { if (e.target === back) shut(); } },
+    h("aside", { class: "drawer", role: "dialog", "aria-modal": "true", "aria-label": `${gradeName}的作業` },
+      h("div", { class: "drawer-top" }, h("h2", null, `${gradeName}的作業`), button("關閉", shut)),
+      h("p", { class: "legend" }, "設定好之後，把這句話貼給 Claude：", h("b", null, sentence), " ", button("複製", () => copy(sentence))),
+      h("div", { class: "sheet" }, h("table", { class: "plan" }, h("thead", null, h("tr", null, ["作業", "評分標準", "已抓班級", "作業表"].map((t) => h("th", null, t)))),
+        h("tbody", null, rows.length ? rows : h("tr", null, h("td", { colspan: "4" }, "還沒有作業"))))),
+      d.rows.some((r) => !r.planned && r.rubric_id) ? h("div", { class: "gb-bar" }, button("全部加進作業表", () => run(async () => {
+        for (const r of d.rows.filter((x) => !x.planned && x.rubric_id)) await call("/api/plan", { grade, title: r.title, rubric_id: r.rubric_id });
+        await planDrawer(grade, gradeName);
+        return "已加入";
+      }))) : null,
+      h("div", { class: "gb-bar" }, name, fresh, button("新增作業", () => save({ title: name.value, rubric_id: fresh.value })))));
+  document.body.append(back);
+  document.addEventListener("keydown", esc);
+  back.querySelector(".drawer").scrollTop = at;
+  return "";
+}
+
 function homeParts() {
   const grades = new Map();
   for (const cls of [...new Set(S.overview.batches.flatMap((b) => b.classes))].sort()) {
@@ -380,20 +444,44 @@ function homeParts() {
     if (!grades.has(grade)) grades.set(grade, []);
     grades.get(grade).push(cls);
   }
-  return [...grades].map(([grade, classes]) => h("section", null, h("h2", { class: "cap" }, grade), h("div", { class: "classes" }, classes.map((cls) => {
+  return [...grades].map(([grade, classes]) => h("section", null, h("h2", { class: "cap grade-head" }, grade,
+    /^\d/.test(classes[0]) ? button("檢視作業", () => run(() => planDrawer(classes[0][0], grade))) : null), h("div", { class: "classes" }, classes.map((cls) => {
     const books = booksOf(cls);
-    const review = books.reduce((n, b) => n + b.review, 0);
+    const review = books.filter((b) => b.review).length;  // 算作業份數；大量匯入時人數會大到沒意義
     return h("button", { type: "button", class: "klass", onclick: () => goClass(cls) }, h("b", null, cls), h("span", null, `${books.length} 份作業`),
-      review ? pill(review) : null);
+      review ? h("em", { class: "pill" }, `${review} 份作業要你決定`) : null);
   }))));
 }
 
 // ---------- 成績概覽 ----------
 const STATUS = [["check", "要你決定"], ["ok", "可以確認"], ["wait", "還沒評"], ["done", "已確認"], ["missing", "沒交"]];
 
+// 班級按鈕分年級排，捲動時固定在上面
+function classPick(names, now, page) {
+  const grades = {};
+  names.forEach((n) => (grades[n[0]] = grades[n[0]] || []).push(n));
+  return h("nav", { class: "class-pick", "aria-label": "選班級" }, Object.entries(grades).map(([g, list]) => h("div", { class: "class-row" },
+    h("span", null, ({ 1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六" }[g] || g) + "年級"),
+    h("div", { class: "chips-bar" }, list.map((n) => h("button", { type: "button", "aria-pressed": String(n === now), onclick: () => { location.hash = `#/${page}/${encodeURIComponent(n)}`; } }, n))))));
+}
+
+// 先畫上次的結果，背景再抓新的；有變才重畫
 async function reportPage(main) {
-  const { classes } = await call("/api/report");
-  if (S.page !== "report") return;
+  const fresh = call("/api/report").then((d) => {
+    const changed = JSON.stringify(d) !== JSON.stringify(S.report);
+    S.report = d;
+    return changed;
+  });
+  if (S.report) {
+    drawReport(main, S.report);
+    fresh.then((changed) => { if (changed && S.page === "report") drawReport(main, S.report); }).catch((e) => say(e.message, true));
+    return;
+  }
+  await fresh;
+  if (S.page === "report") drawReport(main, S.report);
+}
+
+function drawReport(main, { classes }) {
   const names = Object.keys(classes);
   if (!names.length) { emptyPage(main); return; }
   const cls = classes[S.cls] ? S.cls : names[0];
@@ -403,18 +491,18 @@ async function reportPage(main) {
     : h("button", { type: "button", class: "score " + c.group, title: Object.fromEntries(STATUS)[c.group], onclick: () => open(book, c.code) },
       c.final == null ? "—" : String(c.final)));
   const top = main.querySelector(".report");
-  const at = top && top.dataset.cls === cls ? top.scrollTop : 0;
+  const at = top && top.dataset.cls === cls ? main.scrollTop : 0;
+  // 只列有人數的狀態，一排 0 不用看
+  const summary = (b) => STATUS.filter(([k]) => b[k]).map(([k, t]) => h("span", { class: "n-" + k }, `${t} ${b[k]} 人`));
   main.className = "page";
   main.replaceChildren(h("div", { class: "report", "data-cls": cls },
-    h("div", { class: "chips-bar" }, names.map((n) => h("button", { type: "button", "aria-pressed": String(n === cls), onclick: () => { location.hash = "#/report/" + encodeURIComponent(n); } }, n))),
-    h("h2", { class: "cap" }, `${cls} 班每份作業`),
-    h("div", { class: "sheet" }, h("table", { class: "sem books-sum" },
-      h("thead", null, h("tr", null, h("th", { class: "sem-who" }, "作業"), STATUS.map(([, t]) => h("th", null, t)), h("th", null, "已確認平均"))),
-      h("tbody", null, books.map((b) => h("tr", null,
-        h("th", { class: "sem-who", scope: "row" }, h("button", { type: "button", class: "link", onclick: () => go("grade", b.id) }, bookName(b, cls))),
-        STATUS.map(([k]) => h("td", { class: b[k] ? "n-" + k : "off" }, String(b[k]))),
-        h("td", null, b.average == null ? "—" : String(b.average))))))),
-    h("h2", { class: "cap" }, "每位學生的分數"),
+    classPick(names, cls, "report"),
+    h("h2", { class: "cap" }, `${cls} 班的作業`),
+    h("div", { class: "task-cards" }, books.map((b) => h("button", { type: "button", class: "task-card", onclick: () => go("grade", b.id) },
+      h("strong", null, bookName(b, cls)),
+      h("span", { class: "task-state" }, summary(b)),
+      b.average == null ? null : h("span", { class: "task-state" }, `已確認平均 ${b.average}`)))),
+    h("h2", { class: "cap" }, `${cls} 班每位學生的分數`),
     h("p", { class: "legend" }, "黑字是已確認；灰字還沒確認；黃點要你決定。點分數看作品。"),
     h("div", { class: "sheet sem-sheet" }, h("table", { class: "sem" },
       h("thead", null, h("tr", null, h("th", { class: "sem-who" }, "座號 姓名"), books.map((b) => h("th", { title: b.title }, bookName(b, cls))))),
@@ -423,7 +511,7 @@ async function reportPage(main) {
         books.map((b) => cell(b, s.cells[b.id]))))))),
     button("學期成績（加權總分）", () => { location.hash = "#/semester/" + cls; }, { class: "btn" }),
     sign()));
-  main.querySelector(".report").parentElement.scrollTop = at;
+  main.scrollTop = at;
   S.workKey = "";
 }
 
@@ -456,15 +544,8 @@ async function gradebookPage(main) {
   const d = await call("/api/gradebook?" + qs({ cls: S.cls || "", stage: S.stage || "" }));
   if (S.page !== "gradebook") return;
   if (!d.class_name) { emptyPage(main); return; }
-  const KINDS = [["terms", "平常、定期", "分第一、二、三次評量"], ["single", "單一", "最終成績，整學期一個"]];
-  if (!S.gbKind) {  // 先讓老師選要看哪一種
-    main.className = "page";
-    main.replaceChildren(h("div", { class: "col home" }, h("section", null, h("h2", { class: "cap" }, "要看哪一種成績？"),
-      h("div", { class: "classes" }, KINDS.map(([id, label, note]) => h("button", { type: "button", class: "klass", onclick: () => { S.gbKind = id; gradebookPage(main); } },
-        h("b", null, label), h("span", null, note))))), sign()));
-    S.workKey = "";
-    return;
-  }
+  const KINDS = [["terms", "平常、定期"], ["single", "單一"]];
+  S.gbKind = S.gbKind || "terms";  // 直接看成績，頁面上隨時可切換
   const single = S.gbKind === "single";
   S.cls = d.class_name;
   S.stage = d.stage;
@@ -516,7 +597,7 @@ async function gradebookPage(main) {
     h("label", null, over, "系統上已有的分數也覆蓋"),
     action("填入成績系統", () => fillGrades(d.class_name, d.stage, single ? "單一成績" : target.value, over.checked)));
   const kinds = h("div", { class: "chips-bar gb-kinds" }, KINDS.map(([id, label]) => h("button", { type: "button", "aria-pressed": String(id === S.gbKind), onclick: () => { S.gbKind = id; gradebookPage(main); } }, label)));
-  const classes = chips(d.classes, d.class_name, (c) => { location.hash = "#/gradebook/" + encodeURIComponent(c); });
+  const classes = classPick(d.classes, d.class_name, "gradebook");
   const sheetOf = (top, body) => h("div", { class: "sheet sem-sheet gb-sheet" }, h("table", { class: "sem" }, h("thead", null, top), h("tbody", null, body)));
   main.replaceChildren(h("div", { class: "report gradebook" }, kinds, classes, single ? [
     ratioBar,
@@ -603,7 +684,7 @@ function levelHeader() {
   $("#toolbar").replaceChildren(h("div", { class: "tb-start" },
     inRoster ? h("button", { type: "button", class: "icon-btn", title: "回到班級", "aria-label": "回到班級", onclick: () => goClass("") }, icon("chevron-left")) : null,
     h("h1", { class: "switcher" }, h("span", null, S.page === "gradebook" ? "全班成績" : S.page === "report" ? "成績概覽" : inRoster ? "學生名單" : "班級"))), h("span"),
-    h("div", { class: "tb-end" }, S.page === "home" ? button("成績概覽", () => { location.hash = "#/report"; }) : null, S.page === "home" ? button("全班成績", () => { S.gbKind = ""; location.hash = "#/gradebook"; }) : null, S.page === "home" ? button("學生名單", () => { location.hash = "#/roster"; }) : null, h("button", { type: "button", class: "icon-btn", title: "學期成績、設定", "aria-label": "更多", "aria-haspopup": "menu",
+    h("div", { class: "tb-end" }, S.page === "home" ? button("成績概覽", () => { location.hash = "#/report"; }) : null, S.page === "home" ? button("全班成績", () => { location.hash = "#/gradebook"; }) : null, S.page === "home" ? button("學生名單", () => { location.hash = "#/roster"; }) : null, helpButton(), h("button", { type: "button", class: "icon-btn", title: "學期成績、設定", "aria-label": "更多", "aria-haspopup": "menu",
       "aria-expanded": "false", onclick: (e) => mainMenu(e.currentTarget) }, icon("ellipsis"))));
 }
 
@@ -629,7 +710,7 @@ function drawHeader() {
   }, label))) : h("span");
   const n = !sub && S.mode === "all" && S.view ? eligible().length : 0;
   $("#toolbar").replaceChildren(h("div", { class: "tb-start" }, start), views,
-    h("div", { class: "tb-end" }, S.page === "grade" && S.view && S.view.rubric_id ? button("評分標準", () => go("rubric")) : null, n ? bulkButton() : null,
+    h("div", { class: "tb-end" }, S.page === "grade" && S.view && S.view.rubric_id ? button("評分標準", () => go("rubric")) : null, n ? bulkButton() : null, helpButton(),
       h("button", { type: "button", class: "icon-btn", title: "匯出、評分標準、設定", "aria-label": "更多", "aria-haspopup": "menu",
         "aria-expanded": "false", onclick: (e) => mainMenu(e.currentTarget) }, icon("ellipsis"))));
 }
@@ -2368,7 +2449,7 @@ function semHeader() {
           { label: `${d.group.title}全部班級`, icon: "sheet", run: () => run(() => semExport(d.group.classes)) }]) }, "匯出")];
   }
   $("#toolbar").replaceChildren(h("div", { class: "tb-start" }, back, h("h1", { class: "switcher" }, h("span", null, "學期成績")), grade), classes,
-    h("div", { class: "tb-end" }, end));
+    h("div", { class: "tb-end" }, end, helpButton()));
 }
 
 function semClass(name) {
@@ -2685,6 +2766,8 @@ window.addEventListener("hashchange", route);
 
 (async () => {
   await route();
+  // 成績概覽先在背景抓好，點下去直接有
+  call("/api/report").then((d) => { S.report = S.report || d; }).catch(() => {});
   await poll();
   setInterval(poll, 3000);
 })();

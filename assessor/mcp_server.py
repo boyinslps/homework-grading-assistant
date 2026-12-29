@@ -17,7 +17,7 @@ import webbrowser
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import fetch, rubric, rubric_store, store, twins
+from . import fetch, rubric, rubric_store, store, twins, plan
 from .common import BATCH_RE, FRAME_RE, ROOT, AssessorError, data_root, is_locked, read_json, work_dir
 from .job import scrub
 
@@ -306,6 +306,19 @@ def find_homework(query: str = "") -> str:
         step = ("老師的話能確定是哪一個就直接 prepare_grading(key, class_name)；分不出來就把選項（最多 5 個，用作業名稱與班級）"
                 "列給老師選一次，不要猜。")
     return _reply(r, step)
+
+
+def homework_plan(grade: str = "") -> str:
+    """老師在網頁設定好的作業表：每個年級有哪些作業、各用哪份評分標準。
+    老師說「照作業表評分」「照五年級作業表抓」時先呼叫這個。grade 是一個數字（"5"），不給就全部。"""
+    found = plan.rows(grade)
+    have = rubric.available()
+    out = [{"年級": r["grade"], "作業": r["title"], "rubric_id": r["rubric_id"],
+            "評分標準": have[r["rubric_id"]][0]["title"] if r["rubric_id"] in have else None} for r in found]
+    step = ("逐列做：find_homework(年級或班級加作業名稱) 找到各班的作業，prepare_grading(key, class_name, rubric_id=該列的 rubric_id)，"
+            "再 next_works 評完。已經評過且沒變動的不用重評；中間不用逐班問老師。" if out else
+            "作業表是空的。請老師在首頁年級旁按「檢視作業」設定。")
+    return _reply({"作業表": out}, step)
 
 
 def prepare_grading(key: str, class_name: str | None = None, rubric_id: str | None = None) -> str:
@@ -748,7 +761,7 @@ def send_to_platform(batch: str) -> str:
 
 
 ROLES = {
-    "assistant": (find_homework, prepare_grading, draft_rubric, next_works, get_frames,
+    "assistant": (find_homework, homework_plan, prepare_grading, draft_rubric, next_works, get_frames,
                   submit_judgements, grading_status, open_teacher_page, send_to_platform,
                   fetch_list, fetch_submit_url, fetch_report_problem, fetch_class_works),
     "fetch": (fetch_list, fetch_submit_url, fetch_report_problem),

@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import api, export, gradebook, roster, rubric, semester, store, scoring, twins
+from . import api, export, gradebook, plan, roster, rubric, semester, store, scoring, twins
 from .common import FRAME_RE, ROOT, AssessorError, data_root, rubrics_dir
 
 HOST, PORT = "127.0.0.1", 8795
@@ -190,6 +190,51 @@ def platform_ready() -> bool:
     return bool(folder and folder.is_dir())
 
 
+_works_cache: dict = {}
+_works_lock = threading.Lock()
+
+
+def _signature(*paths) -> str:
+    """檔案有沒有變：只看名稱、時間、大小。Windows 上列目錄就帶這些資訊，不用逐一打開。"""
+    digest, stack = hashlib.sha1(), [str(p) for p in paths]
+    while stack:
+        path = stack.pop()
+        try:
+            with os.scandir(path) as entries:
+                for e in sorted(entries, key=lambda x: x.name):
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name not in ("files", "frames", "preview", "shots"):
+                            stack.append(e.path)
+                    elif e.name.endswith((".json", ".bin")):
+                        st = e.stat()
+                        digest.update(f"{e.path}|{st.st_mtime_ns}|{st.st_size};".encode("utf-8", "replace"))
+        except NotADirectoryError:
+            st = os.stat(path)
+            digest.update(f"{path}|{st.st_mtime_ns}|{st.st_size};".encode("utf-8", "replace"))
+        except OSError:
+            pass
+    return digest.hexdigest()
+
+
+def _works(batch: str) -> list:
+    """list_works_with_identity 的記憶版：這份作業、名單、評分標準都沒動就不重讀。只放在記憶體。"""
+    with _works_lock:
+        key = (str(data_root()), batch)
+        sig = _signature(data_root() / batch, data_root() / "roster.bin", rubrics_dir())
+        hit = _works_cache.get(key)
+        if not hit or hit[0] != sig:
+            hit = _works_cache[key] = (sig, api.list_works_with_identity(batch))
+        return hit[1]
+
+
+def _warm():
+    """開起來就先在背景讀一次，老師點進去時不用等。"""
+    try:
+        overview()
+    except Exception:  # noqa: BLE001  預讀失敗不影響使用
+        pass
+
+
 def overview() -> dict:
     out = []
     categories = {r["id"]: r.get("category") for r, _ in rubric.available().values()}
@@ -197,7 +242,7 @@ def overview() -> dict:
         review, classes = 0, set()
         try:
             counts = dict.fromkeys(("check", "ok", "wait", "done", "missing"), 0)
-            for w in api.list_works_with_identity(info["id"]):
+            for w in _works(info["id"]):
                 group = group_of(w)
                 counts[group] += 1
                 review += group == "check" and not draft_only(w)
@@ -216,7 +261,7 @@ def report() -> dict:
     classes = {}
     for b in overview()["batches"]:
         try:
-            works = api.list_works_with_identity(b["id"])
+            works = _works(b["id"])
         except Exception:  # noqa: BLE001  一份壞掉不影響其他份
             continue
         for w in works:
@@ -239,6 +284,34 @@ def report() -> dict:
         students = sorted(classes[name]["students"].values(), key=lambda s: (not str(s["seat"]).isdigit(), str(s["seat"]).zfill(6)))
         out[name] = {"books": books, "students": students}
     return {"classes": out}
+
+
+def plan_view(grade: str) -> dict:
+    """某年級的作業總表：作業表裡設定的，加上已經建立的。"""
+    books, classes = {}, set()
+    for b in overview()["batches"]:
+        mine = [c for c in b["classes"] if len(c) == 3 and c[0] == grade]
+        if not mine:
+            continue
+        classes.update(mine)
+        title = b["title"]
+        for c in mine:
+            title = title.replace("（%s）" % c, "")
+        row = books.setdefault(title.strip(), {"title": title.strip(), "rubric_id": b["rubric"] or "", "classes": set(),
+                                               "batch": b["id"], "planned": False})
+        row["classes"].update(mine)
+    for r in plan.rows(grade):
+        row = books.setdefault(r["title"], {"title": r["title"], "classes": set(), "batch": None})
+        row.update(rubric_id=r["rubric_id"], planned=True)
+    return {"grade": grade, "classes": sorted(classes),
+            "rows": [dict(r, classes=sorted(r["classes"])) for _, r in sorted(books.items())],
+            "rubrics": [{"id": r["id"], "title": r["title"], "items": [{"title": i["title"], "points": i["points"]} for i in r["items"]]}
+                        for r, _ in rubric.available().values()]}
+
+
+def _plan(server, b):
+    plan.save(_field(b, "grade"), _field(b, "title"), str(b.get("rubric_id") or ""), b.get("remove") is True)
+    return {"ok": True}
 
 
 def pulse() -> str:
@@ -739,6 +812,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(work_view(batch, code))
             if path == "/api/gradebook":
                 return self._json(gradebook.view(q.get("cls", ""), q.get("stage", "")))
+            if path == "/api/plan":
+                return self._json(plan_view(q.get("grade", "")))
             if path == "/api/report":
                 return self._json(report())
             if path == "/api/overview":
@@ -1121,7 +1196,7 @@ ACTIONS = {"/api/calibrate": _calibrate, "/api/semester_column": _semester_colum
            "/api/google_disconnect": _google_disconnect,
            "/api/canva_connect": _canva_connect, "/api/canva_disconnect": _canva_disconnect, "/api/rubric_update": _rubric_update,
            "/api/rubric_assign": _rubric_assign,
-           "/api/roster_edit": _roster_edit, "/api/gradebook": _gradebook, "/api/esscore_preview": _esscore_preview,
+           "/api/roster_edit": _roster_edit, "/api/gradebook": _gradebook, "/api/plan": _plan, "/api/esscore_preview": _esscore_preview,
            "/api/esscore_fill": _esscore_fill, "/api/esscore_roster": _esscore_roster, "/api/rubric_approve": _rubric_approve,
            "/api/to_platform": _to_platform, "/api/create": _create, "/api/roster": _roster, "/api/links": _links, "/api/process": _process,
            "/api/release": _release, "/api/save": _save, "/api/confirm": _confirm,
@@ -1173,6 +1248,7 @@ def main():
     print("老師介面：%s\n關掉這個視窗就停止。" % url, flush=True)
     if args.open:
         threading.Timer(0.5, webbrowser.open, [url]).start()
+    threading.Thread(target=_warm, daemon=True).start()
     with server:
         try:
             server.serve_forever()
