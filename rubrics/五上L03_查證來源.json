@@ -1,5 +1,5 @@
 {
- "version": 2,
+ "version": 4,
  "kind": "any",
  "draft": true,
  "status": "draft",
@@ -35,6 +35,7 @@
  },
  "id": "g5-l03-source",
  "title": "五上 L03 查證來源",
+ "category": "資訊查證",
  "match": [],
  "assignment_ids": [
   "g5-L03"

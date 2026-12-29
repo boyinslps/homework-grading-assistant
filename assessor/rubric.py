@@ -101,7 +101,7 @@ def digest(r: dict) -> str:
         r.pop("draft", None)
         if "hash_draft" in r:
             r["draft"] = r["hash_draft"]
-    r = {k: v for k, v in r.items() if k not in ("status", "match", "assignment_ids", "hash_draft")}
+    r = {k: v for k, v in r.items() if k not in ("status", "match", "assignment_ids", "hash_draft", "category")}
     r = dict(r, items=[dict(i, checks=[{k: v for k, v in c.items() if k != "label"} for c in i["checks"]])
                        if "checks" in i else i for i in r["items"]])
     return hashlib.sha256(json.dumps(r, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()

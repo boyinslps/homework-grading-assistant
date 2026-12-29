@@ -287,7 +287,8 @@ def _digest(*parts) -> str:
 
 
 def _roster_for(class_name: str) -> list[dict]:
-    out = [r for r in intake.inbox_rosters() if r["class_name"] == class_name]
+    from . import roster  # 只在匯入程序裡載入；MCP 程序不可碰姓名
+    out = [r for r in intake.inbox_rosters() if r["class_name"] == class_name] + roster.rows(class_name)
     if connections.firebase_ready() and re.fullmatch(r"[1-6][0-9]{2}", class_name):
         try:
             out += [r for r in readers._roster(readers._token(), class_name) if r["name"]]

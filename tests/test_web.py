@@ -277,6 +277,7 @@ def test_settings_and_rubric_routes_use_colleague_modules(client, monkeypatch, r
     store_mod = types.ModuleType("assessor.rubric_store")
     store_mod.view = lambda i: {"id": i, "title": "甲", "status": "draft", "items": []}
     store_mod.update = lambda i, changes: calls.append((i, changes)) or {"id": i}
+    store_mod.approve = calls.append
     for name, module in (("finder", finder), ("connections", conn), ("rubric_store", store_mod)):
         monkeypatch.setitem(sys.modules, "assessor." + name, module)
     assert json.loads(client.get("/api/settings")[2])["sources"][0]["ready"] is True
@@ -284,8 +285,8 @@ def test_settings_and_rubric_routes_use_colleague_modules(client, monkeypatch, r
     assert json.loads(client.get("/api/rubric?id=t-report")[2])["status"] == "draft"
     client.ok("/api/set_platform", {"path": "D:\\平台"})
     client.ok("/api/rubric_update", {"id": "t-report", "changes": {"items": []}})
-    assert client.post("/api/rubric_approve", {"id": "t-report"})[0] == 404
-    assert calls == ["D:\\平台", ("t-report", {"items": []})]
+    client.ok("/api/rubric_approve", {"id": "t-report"})  # 老師在網頁看完可以直接確認
+    assert calls == ["D:\\平台", ("t-report", {"items": []}), "t-report"]
 
 
 def test_canva_routes(client, monkeypatch):

@@ -113,6 +113,68 @@ def list_batches() -> list[dict]:
     return store.batches()
 
 
+def calibrate(apply: bool = False) -> dict:
+    """用主名單校準每份作業：名單外帳號併回座號、補上名單有而作業沒有的人。apply=False 只算數量。"""
+    from . import roster
+    master = roster.load()
+    if not master:
+        raise AssessorError("還沒有學生名單，請先匯入")
+    total = dict.fromkeys(("merged", "removed", "added", "conflict", "unknown", "batches"), 0)
+    for info in list_batches():
+        batch = info["id"]
+        with store.batch_lock(batch):
+            mapping = _mapping(batch)
+            old = set(_names(mapping))
+            count = _calibrate_one(mapping["people"], master, set(store.codes(batch)))
+            changed = count["merged"] + count["removed"] + count["added"] + count.pop("filled")
+            if apply and changed:
+                path = _map_path(batch)
+                if path.is_file():
+                    path.with_suffix(".bak").write_bytes(path.read_bytes())  # 校準前的對照表
+                _save_mapping(batch, mapping, old)
+        for key, value in count.items():
+            total[key] += value
+        total["batches"] += bool(changed)
+    return total
+
+
+def _calibrate_one(people: dict, master: dict, have: set) -> dict:
+    count = dict.fromkeys(("merged", "removed", "added", "conflict", "unknown", "filled"), 0)
+    classes = {p["class_name"] for p in people.values()} & set(master)
+    seats = {(p["class_name"], p["seat"]): code for code, p in people.items()}
+    for code, p in list(people.items()):
+        cls = p["class_name"]
+        if cls not in classes or p["seat"].isdigit():
+            continue
+        name = "".join(str(p.get("name") or "").split())
+        hits = [s for s, n in master[cls].items() if n == name]
+        if len(hits) != 1:
+            count["unknown"] += 1
+            continue
+        target = seats.get((cls, hits[0]))
+        if code not in have:  # 沒有作品的重複帳號
+            del people[code]
+            count["removed"] += 1
+        elif target and target in have:  # 兩邊都有作品，留給老師看
+            count["conflict"] += 1
+        else:
+            if target:
+                del people[target]
+            p["seat"] = hits[0]
+            seats[(cls, hits[0])] = code
+            count["merged"] += 1
+    for cls in sorted(classes):
+        for seat, name in master[cls].items():
+            code = seats.get((cls, seat))
+            if code not in people:
+                _register({"people": people}, cls, seat, name)
+                count["added"] += 1
+            elif not people[code].get("name"):
+                people[code]["name"] = name
+                count["filled"] += 1
+    return count
+
+
 def import_roster(batch: str, rows: list[dict]) -> int:
     """rows=[{class_name, seat, name}]。回傳名單總人數。重複匯入沿用代號。"""
     with store.batch_lock(batch):
@@ -285,14 +347,15 @@ def media_paths(batch: str, code: str) -> dict:
 def list_works_with_identity(batch: str) -> list[dict]:
     """名單上每個人一列（依班級、座號排序）；has_work=False 代表沒交。"""
     have = set(store.codes(batch))
-    final_max = rubric.final_max(store.batch_rubric(batch))
+    r = store.batch_rubric(batch)
+    final_max = rubric.final_max(r)
     out = []
     for code, p in _mapping(batch)["people"].items():
         row = {"code": code, "has_work": code in have, "label": "未繳", "final": None, "final_max": final_max,
                "judgement_no": 0, "teacher_total": None, "teacher_reason": "", "teacher_blind": None,
                "robot_total": None, "robot_final": None, "robot_pending": 0, **p}
         if code in have:
-            pkg, st = store.load_package(batch, code), store.work_state(batch, code)
+            pkg, st = store.load_package(batch, code), store.work_state(batch, code, r)
             row.update(kind=pkg["kind"], status=pkg["status"], problems=pkg["problems"],
                        frames_state=pkg.get("frames_state"), label=st["label"], total=st["total"], max=st["max"],
                        pending=st["pending"], confirmed=st["confirmed"], stale=st["stale"], final=st["final"],

@@ -274,9 +274,10 @@ def _state(d, package, r) -> dict:
             "judgement_no": cur["no"] if cur else 0}
 
 
-def work_state(batch: str, code: str) -> dict:
+def work_state(batch: str, code: str, r: dict | None = None) -> dict:
+    """一次看很多件時把規準 r 傳進來，免得每件都重讀一次全部規準檔。"""
     d = work_dir(batch, code)
-    return _state(d, read_json(d / "package.json"), batch_rubric(batch))
+    return _state(d, read_json(d / "package.json"), r or batch_rubric(batch))
 
 
 def set_teacher_score(batch: str, code: str, item_id: str, points=None, comment=None):

@@ -13,12 +13,14 @@ import secrets
 import shutil
 import tempfile
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import api, export, rubric, semester, store, scoring, twins
+from . import api, export, gradebook, roster, rubric, semester, store, scoring, twins
 from .common import FRAME_RE, ROOT, AssessorError, data_root, rubrics_dir
 
 HOST, PORT = "127.0.0.1", 8795
@@ -176,6 +178,11 @@ def group_of(w: dict) -> str:
     return "ok" if w.get("label") == "待老師確認" and not only_saved else "check"
 
 
+def draft_only(w: dict) -> bool:
+    """分數沒問題，只是學生存了檔沒按繳交（仍要逐份確認，但不算要檢查）。"""
+    return w.get("label") == "待老師確認" and any(str(p).startswith("只有存檔") for p in w.get("problems") or [])
+
+
 def platform_ready() -> bool:
     """評分平台資料夾接好了沒（送成績只需要資料夾，平台不用開著）。"""
     folder = export.platform_dir()
@@ -184,16 +191,53 @@ def platform_ready() -> bool:
 
 def overview() -> dict:
     out = []
+    categories = {r["id"]: r.get("category") for r, _ in rubric.available().values()}
     for info in api.list_batches():
+        review, classes = 0, set()
         try:
             counts = dict.fromkeys(("check", "ok", "wait", "done", "missing"), 0)
             for w in api.list_works_with_identity(info["id"]):
-                counts[group_of(w)] += 1
+                group = group_of(w)
+                counts[group] += 1
+                review += group == "check" and not draft_only(w)
+                classes.add(w["class_name"])
         except Exception:  # noqa: BLE001  一份壞掉不影響其他份
             counts = None
-        out.append({"id": info["id"], "title": info["title"], "created": info.get("created"), "counts": counts})
+        out.append({"id": info["id"], "title": info["title"], "created": info.get("created"), "counts": counts,
+                    "review": review, "classes": sorted(classes),
+                    "category": categories.get(info.get("rubric")) or "其他", "rubric": info.get("rubric")})
     out.sort(key=lambda b: str(b["created"]), reverse=True)
     return {"batches": out, "platform": platform_ready()}
+
+
+def report() -> dict:
+    """成績概覽：{classes: {班: {books: 每份作業的人數狀況, students: 每人每份的分數}}}。"""
+    classes = {}
+    for b in overview()["batches"]:
+        try:
+            works = api.list_works_with_identity(b["id"])
+        except Exception:  # noqa: BLE001  一份壞掉不影響其他份
+            continue
+        for w in works:
+            cls = classes.setdefault(w["class_name"], {"books": {}, "students": {}})
+            book = cls["books"].setdefault(b["id"], {"id": b["id"], "title": b["title"], "category": b["category"],
+                                                     "check": 0, "ok": 0, "wait": 0, "done": 0, "missing": 0, "scores": []})
+            group = "ok" if group_of(w) == "check" and draft_only(w) else group_of(w)
+            book[group] += 1
+            if group == "done" and w.get("final") is not None:
+                book["scores"].append(w["final"])
+            student = cls["students"].setdefault((str(w["seat"]), w["name"]), {"seat": w["seat"], "name": w["name"], "cells": {}})
+            student["cells"][b["id"]] = {"code": w["code"], "group": group, "final": None if group in ("wait", "missing") else w.get("final")}
+    out = {}
+    for name in sorted(classes):
+        books = list(classes[name]["books"].values())
+        for book in books:
+            scores = book.pop("scores")
+            book["average"] = round(sum(scores) / len(scores), 1) if scores else None
+        books.sort(key=lambda x: (x["category"], x["title"]))
+        students = sorted(classes[name]["students"].values(), key=lambda s: (not str(s["seat"]).isdigit(), str(s["seat"]).zfill(6)))
+        out[name] = {"books": books, "students": students}
+    return {"classes": out}
 
 
 def pulse() -> str:
@@ -406,7 +450,7 @@ def table_view(batch: str) -> dict:
             continue
         if api.media_paths(batch, w["code"]).get("thumb"):
             row["thumb"] = "/media/thumb?" + urlencode({"batch": batch, "code": w["code"]})
-        state, package = store.work_state(batch, w["code"]), store.load_package(batch, w["code"])
+        state, package = store.work_state(batch, w["code"], r), store.load_package(batch, w["code"])
         by_teacher = any(i.get("source") == "teacher" for i in state["items"])
         if state["label"] == "需重評" or not (state["judged"] or by_teacher) \
                 or (package.get("status") == "unreadable" and not by_teacher):
@@ -454,7 +498,13 @@ def work_view(batch: str, code: str) -> dict:
     extra = {f["id"]: f for f in pkg.get("frames") or []}
     listed = lambda key: [{"id": i, "time": t, "label": extra.get(i, {}).get("label") or "",
                            "page": extra.get(i, {}).get("page")} for i, t, _ in media[key]]
-    decide_info(store.batch_rubric(batch), data["state"], pkg)
+    r = store.batch_rubric(batch)
+    decide_info(r, data["state"], pkg)
+    levels = {i["id"]: i.get("levels") or {} for i in r["items"]}
+    for row in data["state"]["items"]:  # 沒拿滿時，拿到的那一級怎麼寫的就是原因
+        desc = levels.get(row["id"], {}).get(str(row.get("level")))
+        if isinstance(desc, str) and (row.get("points") or 0) < row["max"]:
+            row["level_desc"] = desc
     add_blocks(pkg)
     view = pkg.get("view") or {"video": "video", "text": "text", "pages": "pages"}.get(pkg.get("kind"), "gallery")
     return {"sections": sections(pkg, titles), "code": code, "state": data["state"],
@@ -552,6 +602,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _json(self, obj, status=200):
+        if os.environ.get("ASSESSOR_HIDE_NAMES"):
+            obj = hide_names(obj)
         self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
     def _file(self, path: Path, ctype: str, extra=()):
@@ -684,10 +736,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(table_view(batch))
             if path == "/api/work":
                 return self._json(work_view(batch, code))
+            if path == "/api/gradebook":
+                return self._json(gradebook.view(q.get("cls", ""), q.get("stage", "")))
+            if path == "/api/report":
+                return self._json(report())
             if path == "/api/overview":
                 return self._json(overview())
             if path == "/api/semester":
                 return self._json(semester.table(q.get("class") or None))
+            if path == "/api/roster":
+                return self._json({"classes": roster.load()})
             if path == "/api/pulse":
                 return self._json({"stamp": pulse()})
             if path == "/api/canva_state":
@@ -712,6 +770,8 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "長度不對")
         if path == "/api/upload":
             return self._upload(q, length)
+        if path == "/api/roster_file":
+            return self._roster_file(q, length)
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             raise HttpError(415, "格式不對")
         if length > MAX_JSON:
@@ -724,6 +784,23 @@ class Handler(BaseHTTPRequestHandler):
         if not action or not isinstance(body, dict):
             raise HttpError(404, "沒有這個功能")
         self._json(action(self.server, body))
+
+    def _roster_file(self, q, length):
+        if length > 20 * 1024 * 1024:
+            raise HttpError(413, "名單檔太大")
+        name = q.get("filename", "")
+        suffix = Path(name).suffix.lower()
+        if suffix not in roster.FORMATS:
+            raise HttpError(400, "請用 xlsx、csv、ods、docx 或 txt")
+        data = self.rfile.read(length)
+        tmp = Path(tempfile.mkdtemp(prefix="assessor-"))
+        try:
+            target = tmp / ("roster" + suffix)
+            target.write_bytes(data)
+            result = roster.import_file(target, Path(name).name)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        self._json(result)
 
     def _upload(self, q, length):
         if length > MAX_VIDEO:
@@ -756,6 +833,10 @@ def _create(server, b):
 
 def _roster(server, b):
     return {"count": api.import_roster(_field(b, "batch"), parse_roster(b.get("text", "")))}
+
+
+def _calibrate(server, b):
+    return api.calibrate(b.get("apply") is True)
 
 
 def _links(server, b):
@@ -904,6 +985,101 @@ def _rubric_assign(server, b):
     return {}
 
 
+def _roster_edit(server, b):
+    if os.environ.get("ASSESSOR_HIDE_NAMES"):
+        raise AssessorError("姓名隱藏模式下不能改名單，避免把遮罩存成姓名")
+    return roster.edit(*(str(b.get(k) or "") for k in ("class_name", "seat", "name", "old_seat")))
+
+
+def _rubric_approve(server, b):
+    _need("rubric_store", "approve")(_field(b, "id"))
+    return {}
+
+
+def _esscore_roster(server, b):
+    counts = _need("esscore", "import_roster")()  # 只回各班人數
+    return {"classes": len(counts), "students": sum(counts.values())}
+
+
+def _gradebook(server, b):
+    return gradebook.change(*(str("" if b.get(k) is None else b.get(k)) for k in ("op", "class_name", "stage", "item", "seat", "value")))
+
+
+_ESS = threading.Lock()  # 成績系統一次只做一件事
+
+
+@contextmanager
+def _grade_system():
+    if not _ESS.acquire(blocking=False):
+        raise AssessorError("成績系統正在處理上一個動作，請等一下")
+    try:
+        yield
+    finally:
+        _ESS.release()
+
+
+def _fill_target(b) -> tuple[str, str, str]:
+    cls, stage, column = (_field(b, k) for k in ("class_name", "stage", "column"))
+    return cls, "單一成績" if column == "單一成績" else stage, column
+
+
+def _esscore_preview(server, b):
+    """切到那一班和階段，回傳每個座號的原值和新值；不寫入任何成績。"""
+    cls, stage, column = _fill_target(b)
+    scores = gradebook.to_fill(cls, _field(b, "stage"), column)
+    if not scores:
+        raise AssessorError("這一欄還沒有任何分數可以填")
+    with _grade_system():
+        data = _need("esscore", "select")(cls, stage)
+        found = _need("esscore", "fill")(scores, column, data["context"], overwrite=b.get("overwrite") is True, dry_run=True)
+    old = {r["seat"]: r.get(column) or "" for r in data["rows"]}
+    return {"context": data["context"], "scores": scores,
+            "rows": [{"seat": s, "old": old.get(s, ""), "new": scores[s]} for s in found["filled"]],
+            "same": len(found["same"]), "conflict": len(found["conflict"]), "missing": len(found["notInGrid"])}
+
+
+def _esscore_fill(server, b):
+    """老師看過預覽按確認後才呼叫。畫面換過班級或階段就不寫。"""
+    column, scores = _field(b, "column"), b.get("scores")
+    if column not in gradebook.FILL or not isinstance(scores, dict) or not scores or not all(
+            str(k).isdigit() and type(v) in (int, float) and 0 <= v <= 100 for k, v in scores.items()):
+        raise AssessorError("格式不對")
+    with _grade_system():
+        done = _need("esscore", "fill")(scores, column, _field(b, "context"), overwrite=b.get("overwrite") is True)
+    return {"filled": len(done["filled"]), "failed": done["failed"], "conflict": len(done["conflict"]),
+            "reminder": done.get("reminder") or "", "error": done.get("error") or ""}
+
+
+HIDDEN = "（姓名隱藏）"
+_names_cache = [0.0, []]
+
+
+def _known_names() -> list:
+    if time.monotonic() - _names_cache[0] > 60 or not _names_cache[1]:
+        found = {n for seats in roster.load().values() for n in seats.values()}
+        for b in api.list_batches():
+            try:
+                found.update(w["name"] for w in api.list_works_with_identity(b["id"]))
+            except Exception:  # noqa: BLE001  一份壞掉不影響其他份
+                pass
+        names = {str(n).strip() for n in found if n and len(str(n).strip()) >= 2}
+        _names_cache[:] = [time.monotonic(), sorted(names, key=len, reverse=True)]
+    return _names_cache[1]
+
+
+def hide_names(obj):
+    """讓 AI 看畫面試用時用（環境變數 ASSESSOR_HIDE_NAMES=1）：回給頁面的內容裡，名單上的姓名一律遮掉。"""
+    if isinstance(obj, dict):
+        return {k: hide_names(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [hide_names(v) for v in obj]
+    if isinstance(obj, str):
+        for name in _known_names():
+            if name in obj:
+                obj = obj.replace(name, HIDDEN)
+    return obj
+
+
 def _to_platform(server, b):
     return export.to_platform(_field(b, "batch"))
 
@@ -937,13 +1113,15 @@ def _semester_export(server, b):
     return {"files": [{"id": fid, "name": path.name}], "folder": str(export.export_dir())}
 
 
-ACTIONS = {"/api/semester_column": _semester_column, "/api/semester_missing": _semester_missing,
+ACTIONS = {"/api/calibrate": _calibrate, "/api/semester_column": _semester_column, "/api/semester_missing": _semester_missing,
            "/api/semester_score": _semester_score, "/api/semester_refresh": _semester_refresh,
            "/api/semester_export": _semester_export, "/api/open_export": _open_export, "/api/open_folder": _open_folder, "/api/set_folder": _set_folder, "/api/set_platform": _set_platform,
            "/api/set_key": _set_key, "/api/google_connect": _google_connect,
            "/api/google_disconnect": _google_disconnect,
            "/api/canva_connect": _canva_connect, "/api/canva_disconnect": _canva_disconnect, "/api/rubric_update": _rubric_update,
            "/api/rubric_assign": _rubric_assign,
+           "/api/roster_edit": _roster_edit, "/api/gradebook": _gradebook, "/api/esscore_preview": _esscore_preview,
+           "/api/esscore_fill": _esscore_fill, "/api/esscore_roster": _esscore_roster, "/api/rubric_approve": _rubric_approve,
            "/api/to_platform": _to_platform, "/api/create": _create, "/api/roster": _roster, "/api/links": _links, "/api/process": _process,
            "/api/release": _release, "/api/save": _save, "/api/confirm": _confirm,
            "/api/firebase_classes": _firebase_classes, "/api/fetch_firebase": _fetch_firebase,
