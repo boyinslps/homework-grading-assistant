@@ -67,12 +67,12 @@ def combine(usual, exam, ratio) -> float | None:
     return _round(top / bottom) if bottom else None
 
 
-def _books(cls: str) -> dict:
+def _books(cls: str, load=api.list_works_with_identity) -> dict:
     """{批次: {title, scores:{座號: 已確認分數}, waiting}}：這一班有作品的作業。"""
     out = {}
     for b in api.list_batches():
         try:
-            works = [w for w in api.list_works_with_identity(b["id"]) if w["class_name"] == cls]
+            works = [w for w in load(b["id"]) if w["class_name"] == cls]
         except Exception:  # noqa: BLE001  一份壞掉不影響其他份
             continue
         if not works:
@@ -85,22 +85,23 @@ def _books(cls: str) -> dict:
     return out
 
 
-def _classes() -> list[str]:
+def _classes(load=api.list_works_with_identity) -> list[str]:
     found = set(roster.load())
     for b in api.list_batches():
         try:
-            found.update(w["class_name"] for w in api.list_works_with_identity(b["id"]))
+            found.update(w["class_name"] for w in load(b["id"]))
         except Exception:  # noqa: BLE001
             pass
     return sorted(c for c in found if c)
 
 
-def view(cls: str = "", stage: str = "") -> dict:
-    cfg, classes = _load(), _classes()
+def view(cls: str = "", stage: str = "", load=api.list_works_with_identity) -> dict:
+    """load：讀一份作業的作品；網頁傳有記憶的版本，沒改過的作業不重讀。"""
+    cfg, classes = _load(), _classes(load)
     cls = cls if cls in classes else (classes[0] if classes else "")
     stage = stage if stage in STAGES else STAGES[0]
     mine = cfg["classes"].get(cls) or {}
-    books = _books(cls)
+    books = _books(cls, load)
     names = {}
     for b in books.values():
         names.update(b["names"])

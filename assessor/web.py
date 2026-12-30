@@ -231,6 +231,8 @@ def _warm():
     """開起來就先在背景讀一次，老師點進去時不用等。"""
     try:
         overview()
+        for grade in plan.GRADES:
+            plan_view(grade)
     except Exception:  # noqa: BLE001  預讀失敗不影響使用
         pass
 
@@ -300,6 +302,13 @@ def plan_view(grade: str) -> dict:
         row = books.setdefault(title.strip(), {"title": title.strip(), "rubric_id": b["rubric"] or "", "classes": set(),
                                                "batch": b["id"], "planned": False})
         row["classes"].update(mine)
+    saved = {r["title"] for r in plan.rows(grade)}
+    for title, row in books.items():  # 出過、有評分標準的作業自動列進作業表，老師不用逐筆加
+        if title not in saved and row["rubric_id"]:
+            try:
+                plan.save(grade, title, row["rubric_id"])
+            except AssessorError:  # 標準檔已經不在了：畫面上照列，老師重選
+                pass
     for r in plan.rows(grade):
         row = books.setdefault(r["title"], {"title": r["title"], "classes": set(), "batch": None})
         row.update(rubric_id=r["rubric_id"], planned=True)
@@ -348,8 +357,48 @@ def metric_list(package: dict) -> list[dict]:
             for k, v in (package.get("metrics") or {}).items() if k in names and isinstance(v, (int, float, str))]
 
 
+SKILLS = ROOT / "skills"
+
+
+def skill_list() -> list:
+    """skills/ 底下每個有 SKILL.md 的資料夾；名稱與說明取自檔頭。"""
+    out = []
+    for f in sorted(SKILLS.glob("*/SKILL.md")):
+        try:
+            lines = f.read_text("utf-8-sig").splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        head = {}
+        if lines and lines[0].strip() == "---":
+            for line in lines[1:]:
+                if line.strip() == "---":
+                    break
+                key, _, value = line.partition(":")
+                head[key.strip()] = value.strip().strip("\"'")
+        out.append({"id": f.parent.name, "name": head.get("name") or f.parent.name, "description": head.get("description", "")})
+    return out
+
+
+def skill_view(skill: str) -> dict:
+    """一個技能的全文與參考檔。只認清單裡的技能，不拿網址上的字去組路徑。"""
+    info = next((s for s in skill_list() if s["id"] == skill), None)
+    if not info:
+        raise HttpError(404, "找不到這個技能")
+    base = (SKILLS / info["id"]).resolve()
+    main = base / "SKILL.md"
+    files = [main] + sorted(p for p in base.rglob("*.md") if p != main and p.resolve().is_relative_to(base))
+    out = []
+    for p in files:
+        text = p.read_text("utf-8-sig", errors="replace").replace("\r\n", "\n")
+        if p == main and text.startswith("---\n"):  # 檔頭已經顯示成名稱與說明
+            text = text[4:].partition("\n---\n")[2] or text
+            text = text.lstrip().removeprefix("# " + info["name"] + "\n")  # 視窗標題已經有名稱
+        out.append({"title": "技能全文" if p == main else p.stem, "text": text.strip()})
+    return {**info, "files": out}
+
+
 def settings_view() -> dict:
-    out = {"sources": [], "detail": {}, "kinds": [], "links": [], "cloud": "", "folder": str(ROOT / "收件匣")}
+    out = {"sources": [], "detail": {}, "kinds": [], "links": [], "cloud": "", "skills": skill_list(), "folder": str(ROOT / "收件匣")}
     try:
         out["sources"] = _need("finder", "sources")()
     except Exception:  # noqa: BLE001
@@ -811,7 +860,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/work":
                 return self._json(work_view(batch, code))
             if path == "/api/gradebook":
-                return self._json(gradebook.view(q.get("cls", ""), q.get("stage", "")))
+                return self._json(gradebook.view(q.get("cls", ""), q.get("stage", ""), _works))
             if path == "/api/plan":
                 return self._json(plan_view(q.get("grade", "")))
             if path == "/api/report":
@@ -828,6 +877,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"state": _need("connections", "canva_state")()})
             if path == "/api/settings":
                 return self._json(settings_view())
+            if path == "/api/skill":
+                return self._json(skill_view(q.get("id", "")))
             if path == "/api/rubric":
                 return self._json(_need("rubric_store", "view")(q.get("id", "")))
         raise HttpError(404, "沒有這個頁面")

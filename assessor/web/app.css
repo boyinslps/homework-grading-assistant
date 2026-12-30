@@ -574,27 +574,199 @@ mark.on { box-shadow: 0 0 0 2px var(--blue); }
 .gradebook input::placeholder { color: var(--ink-3); }
 .gb-paste textarea { width: 100%; max-width: 420px; }
 
-/* 邊框看得見、畫面用滿：班級按鈕與卡片、首頁與成績頁寬度 */
+/* 邊框看得見：班級按鈕與卡片 */
 .klass, .task-card, .chips-bar button, .roster-classes button { border: 1px solid rgba(60,45,20,.58); }
 .chips-bar button[aria-pressed="true"], .roster-classes button[aria-pressed="true"] { border-color: var(--blue); }
 .klass:hover, .task-card:hover { border-color: var(--blue); }
-.page > .col.home, .report, .report.gradebook { width: 100%; max-width: 1760px; }
-.over .sheet { max-width: 1760px; }
+
+/* ── 一屏排版：頁面是一個直欄，中間的 .area 吃掉剩下的高度，量它來決定列高與欄數 ── */
+.page > .col, .report { width: 100%; max-width: 1760px; margin: 0 auto; }
 .page > .col { max-width: 1080px; }
-.col.home { gap: 8px; }
-.col.home .cap { padding-top: 8px; }
-/* 班級卡片撐開填滿一列，視窗愈高卡片愈高；班級少的年級不會被拉得太寬 */
-.col.home .classes { display: flex; flex-wrap: wrap; gap: 12px; }
-.col.home .klass { flex: 1 1 150px; max-width: 340px; min-height: clamp(96px, calc(25vh - 88px), 180px); padding: 12px 16px; gap: 4px; }
-.col.home .klass b { font-size: clamp(28px, 4vh, 40px); }
-.col.home .klass span { font-size: 15px; }
-/* 年級列並排，寬螢幕省下兩排高度 */
-.class-pick { display: flex; flex-wrap: wrap; column-gap: 32px; }
-/* 全班成績：上方控制列併排，表格多露幾位學生 */
-.report.gradebook { flex-direction: row; flex-wrap: wrap; align-content: flex-start; align-items: center; column-gap: 24px; }
-.report.gradebook > .class-pick, .report.gradebook > .sem-sheet, .report.gradebook > .legend, .report.gradebook > details { flex-basis: 100%; }
-.task-cards { display: flex; flex-wrap: wrap; }
-.task-card { flex: 1 1 260px; max-width: 440px; }
+.page { padding: 16px 24px 8px; }
+.fitpage { height: 100%; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.page > .col.fitpage, .report.fitpage { max-width: 1760px; }
+.fitpage > * { flex: none; }
+.fitpage .cap { padding: 0 4px 4px; }
+.area { flex: 1 1 0 !important; min-height: 0; }
+.grow { flex: 1; }
+.split { display: grid; grid-template-columns: repeat(var(--cols), minmax(0,1fr)); gap: 12px; align-items: start; }
+.foot-bar { display: flex; align-items: center; gap: 12px; flex: none; min-height: 36px; white-space: nowrap; }
+.foot-bar .legend { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: var(--ink-2); margin: 0; }
+.foot-bar label { display: flex; align-items: center; gap: 6px; }
+.pager { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--ink-2); }
+.pager .icon-btn { width: 32px; height: 32px; border: 1px solid var(--hair-strong); }
+.pager .icon-btn:disabled { opacity: .35; }
+
+/* 首頁：一個年級一列，左邊年級、右邊班級卡 */
+.col.home-page { gap: 12px; }
+.col.home-page > section { flex: 1 1 0; min-height: 0; max-height: 200px; display: grid; grid-template-columns: 96px minmax(0,1fr); gap: 16px; }
+.col.home-page .grade-head { flex-direction: column; align-items: flex-start; justify-content: center; gap: 8px; margin: 0; padding: 0; font-size: 17px; color: var(--ink); }
+.grade-head .btn { min-height: 28px; font-size: 13px; border: 1px solid rgba(60,45,20,.58); }
+.col.home-page .classes { display: grid; grid-template-columns: repeat(var(--k), minmax(0, 1fr)); grid-auto-rows: 100%; max-width: calc(var(--k) * 332px); gap: 12px; min-height: 0; }
+.col.home-page .klass { min-height: 0; justify-content: space-between; align-items: stretch; gap: 4px; padding: 12px 16px; }
+.klass-top { display: flex; flex-direction: column; }
+.klass .klass-top b { font-size: clamp(28px, 4.4vh, 44px); line-height: 1.1; letter-spacing: -.02em; }
+.klass .klass-top span { font-size: 13px; }
+.klass-books { display: flex; flex-direction: column; justify-content: center; flex: 1 1 0; min-height: 0; overflow: hidden; }
+.klass .klass-books > span { font-size: 13px; line-height: 1.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
+@media (max-height: 800px) { .klass-books > span:nth-child(n+2) { display: none; } }
+.klass-state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.klass-state small { font-size: 13px; color: var(--ink-3); }
+.klass .klass-state .pill { margin: 0; }
+.pill.ready { background: var(--tint); color: var(--blue-ink); }
+
+/* 班級按鈕：一列排完 */
+.class-pick { display: flex; flex-wrap: wrap; column-gap: 20px; row-gap: 6px; }
+.class-row { display: flex; align-items: center; gap: 6px; }
+.class-row > span { font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+.class-row .chips-bar { margin: 0; gap: 4px; }
+.class-row .chips-bar button { padding: 2px 8px; }
+
+/* 成績表（概覽、全班、學期）：列高由 --rh 決定 */
+.split .sheet { flex: none; width: 100%; max-width: none; margin: 0; overflow: visible; }
+.split .sheet table.sem { width: 100%; table-layout: fixed; }
+.split .sem td { overflow: hidden; }
+.split .sem thead th { overflow: hidden; }
+.split .sem-set { gap: 2px; }
+.split .sem-set input.num { width: 40px; }
+.split .sem-share { min-width: 0; }
+.split .sem label { margin: 0; }
+.split .sem th, .split .sem td { height: var(--rh); padding: 0 6px; font-size: 13px; }
+.split .sem tbody .sem-who { font-size: 15px; }
+.split .sem tbody th, .split .sem tbody td { line-height: 1.2; }
+.split .sem thead th { position: static; min-width: 0; width: auto; padding: 4px 4px; }
+.split .sem thead th.sem-who, .split .sem .sem-who { min-width: 0; width: 116px; }
+.split .sem .sem-seat { width: 20px; margin-right: 6px; }
+.split .sem thead tr th:first-child { border-top-left-radius: var(--r3); }
+.split .sem thead tr th:last-child { border-top-right-radius: var(--r3); }
+.split .sem tbody tr:last-child > * { border-bottom: 0; }
+.split .sem input.num, .split .sem .sem-input { height: calc(var(--rh) - 4px); min-height: 0; padding: 0 4px; }
+.split .sem .score, .split .sem-score, .split .sem-dot { min-height: 0; height: calc(var(--rh) - 4px); }
+.split .sem thead input.num { height: 22px; width: 40px; }
+.split .sem .sem-total { width: 72px; min-width: 72px; font-size: 15px; }
+.split .sem .sem-lost { width: 40px; min-width: 40px; }
+.split .sem-name { font-size: 13px; line-height: 1.3; margin: 0; }
+.split .gb-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.3; font-weight: 600; }
+.split .gb-tools { gap: 2px; }
+.split .gb-tools { gap: 1px; white-space: nowrap; }
+.gradebook .split .gb-tools input.num { width: 30px; padding: 0 2px; }
+.split .gb-tools .icon-btn { width: 18px; height: 22px; }
+.gradebook .split .sem thead th { white-space: nowrap; }
+.gradebook .split .gb-title { white-space: normal; }
+.book-head { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; width: 100%; min-height: 48px; text-align: center; border-radius: 6px; }
+.book-head:hover { background: var(--wash); }
+.book-head .sem-name { color: var(--blue-ink); }
+.book-head small { font-size: 13px; font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+.book-head small.n-check { color: var(--amber-ink); font-weight: 600; }
+.report .score { justify-content: center; width: 100%; }
+
+/* 全班成績控制列 */
+.fitpage .gb-bar { margin: 0; gap: 8px 16px; }
+.gb-bar .chips-bar { margin: 0; }
+.gradebook .gb-bar select { max-width: 200px; }
+
+/* 學生名單：按鈕一列、名單填滿 */
+.col.roster-page .roster-tools { flex-wrap: wrap; }
+.roster-tools .roster-add { margin: 0; }
+.roster-tools .roster-add input:not(.num) { width: 160px; }
+.col.roster-page .roster-classes { gap: 4px; }
+.col.roster-page .roster-classes button { min-width: 44px; }
+.col.roster-page > section { flex: 0 1 auto; min-height: 0; }
+.col.roster-page .roster-list { gap: 6px 12px; grid-auto-rows: clamp(36px, 7vh, 64px); }
+.col.roster-page .roster-list input { height: 100%; max-height: 48px; }
+
+/* 評分標準：左邊一項一張卡，右邊提醒與按鈕 */
+.col.rubric-page { display: grid; grid-template-columns: minmax(0,1fr) 340px; grid-template-rows: minmax(0,1fr); gap: 20px; }
+.rubric-main { display: flex; flex-direction: column; min-height: 0; }
+.rubric-side { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.rubric-side .box.apart { margin-top: auto; }
+.rubric-side .frow > .ctl { margin-left: 0; }
+.rubric-side textarea { min-height: 96px; flex: 0 1 200px; }
+.col.rubric-page .box.rubric { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); grid-auto-rows: minmax(0, 1fr); max-height: 696px; gap: 12px; padding: 0; background: none; border: 0; }
+.col.rubric-page .rubric > .frow { min-height: 0; overflow: hidden; margin: 0; padding: 12px 16px; background: var(--content); border: 1px solid var(--hair); border-radius: var(--r3); align-items: flex-start; }
+.col.rubric-page .rubric .editing { padding: 8px 12px; gap: 6px; align-items: stretch; }
+.col.rubric-page .rubric .editing .line .path { width: 0; }
+.col.rubric-page .rubric .editing .line input.num { width: 56px; flex: none; }
+.col.rubric-page .rubric .editing .line .icon-btn { width: 28px; height: 28px; font-size: 18px; }
+.rubric .editing .share { font-size: 13px; color: var(--ink-2); }
+.rubric-sum { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 0 4px 8px; font-weight: 600; }
+.col.rubric-page .rubric .editing textarea { flex: 1; min-height: 0; resize: none; }
+.col.rubric-page .rubric .add { align-items: center; justify-content: center; }
+.col.rubric-page .regrade code { min-width: 0; }
+
+/* 設定：分欄排開 */
+.page > .col.settings-page { display: block; max-width: 1760px; columns: 3 360px; column-gap: 20px; }
+.settings-page .box-group, .settings-page .kinds { break-inside: avoid; margin-bottom: 12px; }
+.settings-page .box-group > .cap { padding: 0 4px 4px; }
+.settings-page .frow { min-height: 40px; padding: 4px 0; }
+.settings-page .frow .path, .settings-page .frow > span { min-width: 0; overflow-wrap: anywhere; }
+
+/* 作業表側欄：一份一列 */
+.drawer { width: min(1100px, 96vw); }
+.plan th, .plan td { padding: 6px 10px; height: 45px; vertical-align: middle; }
+.plan thead th { height: auto; }
+.plan-pick { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.drawer .pager { margin-bottom: 8px; }
+
+/* 班級作業頁：兩欄時表格緊一點，欄太窄只留圖示 */
+.over { padding: 12px 24px 0; }
+.over .sheet { max-width: 1760px; }
+.sheet.fit { display: grid; grid-template-columns: repeat(var(--cols, 1), minmax(0,1fr)); gap: 12px; align-items: start; overflow: hidden; background: none; border: 0; border-radius: 0; }
+@media (max-width: 1199px), (max-height: 599px) { .sheet.fit { overflow: auto; } }
+.sheet.fit .table { min-width: 0; background: var(--content); border: 1px solid var(--hair); border-radius: var(--r3); }
+.sheet.fit .table::after { display: none; }
+.sheet.fit .thead { position: static; height: 58px; border-radius: var(--r3) var(--r3) 0 0; }
+.sheet.fit .thead > div { white-space: normal; font-size: 13px; line-height: 1.25; }
+.sheet.fit .thead > div > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.sheet.fit .thead small { white-space: nowrap; overflow: hidden; }
+.sheet.fit .band { height: 36px; padding: 0 12px; align-items: center; overflow: hidden; white-space: nowrap; }
+.sheet.fit .band .fold { overflow: hidden; }
+.sheet.fit .tbody .tr:last-child { border-bottom: 0; }
+.sheet.fit .td { height: calc(var(--rh) - 6px); }
+.sheet.split-on .tr { grid-template-columns: 144px repeat(var(--n), minmax(0,1fr)) 40px 24px; padding: 0 8px; }
+.sheet.split-on .who { gap: 6px; overflow: hidden; }
+.sheet.split-on .who small.flag { display: none; }
+.sheet.split-on .td { padding: 0 6px; margin: 0; }
+.sheet.split-on .thead div { padding-left: 6px; }
+.sheet.split-on .total { font-size: 15px; }
+.sheet.tight .td .lv { display: none; }
+.sheet.tight .td { justify-content: center; padding: 0; }
+.sheet.tight .thead > div { padding-left: 2px; text-align: center; }
+.sheet.tight .thead small { display: none; }
+.sheet.tight .td.ask { width: auto; justify-self: stretch; margin: 0 4px; }
+.sheet.tight .td.ask .fill { font-size: 0; }
+.sheet.tight .td.ask .fill::after { content: "？"; font-size: 15px; }
+.over > .stage > .foot-bar { justify-content: flex-end; }
+.over .foot-bar .key { display: flex; gap: 14px; font-size: 13px; color: var(--ink-2); }
+.over > .stage > .foot-bar { min-height: 28px; }
+@media (max-width: 1600px) { .booknav { width: 200px; } }
+.booknav.dense button { min-height: 28px; padding: 3px 10px; font-size: 13px; }
+.booknav.dense .cap { padding-top: 6px; }
+
+/* 小視窗（高倍縮放）：不硬塞，整頁照舊可以捲 */
+@media (max-width: 1199px), (max-height: 599px) {
+  .fitpage { height: auto; }
+  .area { flex: none !important; }
+  .col.home-page > section { flex: none; min-height: 112px; }
+  .klass-books { display: none; }
+  .col.rubric-page { grid-template-rows: auto; }
+}
+
+/* 單一檢視：學生清單排兩欄，一班看得完 */
+@media (min-width: 1200px) {
+  .single .side .roster { display: grid; grid-template-columns: 1fr 1fr; align-content: start; column-gap: 4px; padding: 6px; }
+  .single .side .group { grid-column: 1 / -1; padding: 6px 6px 2px; }
+  .single .side .row { grid-template-columns: 18px minmax(0,1fr) auto; gap: 4px; padding: 0 4px; height: 28px; }
+  .single .side .row .name { font-size: 13px; }
+  .single .side .row .num { font-size: 13px; }
+}
+@media (max-height: 700px) {
+  .insp-body { padding-bottom: 4px; }
+  .items li { min-height: 34px; }
+  .items small.reason { padding-bottom: 4px; }
+  .head { height: 88px; }
+  .score b { font-size: 44px; }
+}
 
 /* 使用流程「？」按鈕與視窗 */
 .icon-btn.help-btn { border: 1px solid var(--ink-3); font-size: 18px; font-weight: 600; }
@@ -611,7 +783,7 @@ mark.on { box-shadow: 0 0 0 2px var(--blue); }
 .grade-head { display: flex; align-items: center; gap: 12px; }
 .grade-head .btn { min-height: 28px; font-size: 13px; border: 1px solid rgba(0,0,0,.34); }
 .drawer-back { position: fixed; inset: 0; z-index: 6; background: rgba(0,0,0,.28); }
-.drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(760px, 94vw); overflow-y: auto; padding: 20px; background: var(--window); box-shadow: var(--lift-2); }
+.drawer { position: absolute; top: 0; right: 0; bottom: 0; overflow-y: auto; padding: 20px; background: var(--window); box-shadow: var(--lift-2); }
 .drawer-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .drawer > .sheet { flex: none; margin-bottom: 12px; }
 table.plan { width: 100%; border-collapse: collapse; }
@@ -620,3 +792,30 @@ table.plan { width: 100%; border-collapse: collapse; }
 .plan select { max-width: 260px; }
 .plan ul { margin: 4px 0 0 18px; font-size: 13px; color: var(--ink-2); }
 .plan summary { font-size: 13px; color: var(--blue-ink); margin-top: 4px; }
+
+/* 設定：技能檢視 */
+.frow.skill { flex-wrap: nowrap; }
+.frow.skill > div { min-width: 0; }
+.frow.skill > .btn { flex: none; }
+.frow.skill p { font-size: 13px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#modal .pop:has(.skill-view) { width: min(820px, 94vw); height: 82vh; }
+#modal .pop:has(.skill-view) .lines { flex: 1; min-height: 0; overflow: hidden; }
+#modal .pop:has(.skill-view) .lines > div { display: block; height: 100%; }
+.skill-view { height: 100%; display: flex; flex-direction: column; gap: 12px; }
+.skill-view nav { flex: none; display: flex; flex-wrap: wrap; gap: 8px; }
+.skill-view nav .btn[aria-pressed="true"] { background: var(--tint); color: var(--blue-ink); }
+.skill-doc { flex: 1; min-height: 0; overflow: auto; padding-right: 12px; font-size: 15px; line-height: 1.75; color: var(--ink); overflow-wrap: anywhere; }
+.skill-doc h3 { font-size: 17px; font-weight: 600; margin: 24px 0 8px; }
+.skill-doc h4 { font-size: 15px; font-weight: 600; margin: 16px 0 4px; }
+.skill-doc > :first-child { margin-top: 0; }
+.skill-doc p { margin: 0 0 8px; }
+.skill-doc .li { display: flex; gap: 8px; margin-bottom: 4px; }
+.skill-doc .li.in { padding-left: 24px; }
+.skill-doc .li i { flex: none; min-width: 20px; font-style: normal; color: var(--ink-3); text-align: right; }
+.skill-doc code, .skill-doc pre { font-family: Consolas, "Noto Sans TC", monospace; font-size: 13px; background: var(--wash); border-radius: 4px; }
+.skill-doc code { padding: 1px 4px; }
+.skill-doc pre { padding: 12px; margin: 0 0 12px; white-space: pre-wrap; }
+.skill-doc table { width: 100%; border-collapse: collapse; margin: 0 0 12px; font-size: 13px; line-height: 1.6; }
+.skill-doc th, .skill-doc td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--hair); }
+.skill-doc th { color: var(--ink-3); font-weight: 600; white-space: nowrap; }
+.skill-doc hr { border: 0; border-top: 1px solid var(--hair); margin: 16px 0; }

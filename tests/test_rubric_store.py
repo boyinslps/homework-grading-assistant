@@ -234,3 +234,15 @@ def test_generic_scores_stay_spread(monkeypatch, rid):
     assert 87 <= _final(r, 3, 0, 0, extra=2 if rid != "general" else 0) <= 91  # 少一塊、字被蓋住
     assert all("沒有指定主題" in rubric.load(x)["items"][0]["checks"][0]["desc"]
                for x in ("general", "general-slides", "general-scratch"))
+
+
+def test_removing_an_item_refits_the_steps(env):
+    rid = rubric_store.draft("分段", "report", [{"name": "甲", "points": 20}, {"name": "乙", "points": 4},
+                                              {"name": "丙", "points": 4}])["id"]
+    path = env / "rubrics" / (rid + ".json")
+    r = json.loads(path.read_text("utf-8"))
+    r["scale"]["steps"] = [[0, 80], [20, 93], [24, 96], [28, 100]]
+    path.write_text(json.dumps(r, ensure_ascii=False), "utf-8")
+    items = [i for i in rubric_store.view(rid)["items"] if i["title"] != "丙"]
+    assert rubric_store.update(rid, {"items": items})["changed"] is True
+    assert rubric.load(rid)["scale"]["steps"] == [[0, 80], [17, 93], [21, 96], [24, 100]]

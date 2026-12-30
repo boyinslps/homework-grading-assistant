@@ -196,7 +196,7 @@ def view(rubric_id: str) -> dict:
     """頁面編輯用：{id,title,kind,status,context,match,items:[{id,title,points,mode,look}]}。"""
     r, _ = _found(rubric_id)
     return {"id": r["id"], "title": r["title"], "kind": r["kind"], "status": _status(r),
-            "context": r.get("context", ""), "match": r.get("match", []),
+            "context": r.get("context", ""), "match": r.get("match", []), "scale": r.get("scale"),
             "items": [{"id": i["id"], "title": i["title"], "points": i["points"], "mode": i["mode"],
                        "look": _look(i, r["kind"])} for i in r["items"]]}
 
@@ -233,6 +233,21 @@ def _merge(old_items, items, kind) -> list[dict]:
     return out
 
 
+def _refit(new: dict, old: dict) -> None:
+    """刪項目或改配分後原始滿分會變：分段點照比例搬過去，換算分不動，兩端固定在 min 和 max。"""
+    steps = (new.get("scale") or {}).get("steps")
+    was, total = rubric.max_score(old), rubric.max_score(new)
+    if not steps or was == total:
+        return
+    lo, hi = new["scale"]["min"], new["scale"]["max"]
+    fitted = [[0, lo]]
+    for x, y in steps[1:-1]:
+        x = (2 * x * total + was) // (2 * was)  # 0.5 進位
+        if fitted[-1][0] < x < total:  # 擠到同一分的分段點併掉
+            fitted.append([x, y])
+    new["scale"] = dict(new["scale"], steps=fitted + [[total, hi]])
+
+
 def update(rubric_id: str, changes: dict) -> dict:
     """changes 可含 title, context, match, assignment_ids, kind, items。
     內容有變，用這份標準評過的作品會自動變「需重評」；老師改過的分數保留。回傳 {"id", "changed": 要不要重評}。"""
@@ -250,6 +265,7 @@ def update(rubric_id: str, changes: dict) -> dict:
         new["kind"] = _kind(changes["kind"])
     if "items" in changes:
         new["items"] = _merge(r["items"], changes["items"], new["kind"])
+        _refit(new, r)
     changed = rubric.digest(new) != rubric.digest(r)
     if changed:
         new["version"] = r["version"] + 1
@@ -296,6 +312,7 @@ def revise(base_id: str, remove=None, add=None, title=None, match=(), context=No
     new = dict(r, items=items, title=str(title or r["title"]).strip(), match=_strings(match),
                status="draft", draft=True, version=r["version"] + 1 if in_place else 1)
     new.pop("hash_draft", None)
+    _refit(new, r)
     if context:
         new["context"] = str(context).strip()
     if not in_place:

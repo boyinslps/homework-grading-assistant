@@ -449,3 +449,21 @@ def test_generic_button_total_equals_saved_total(monkeypatch, rid):
             seen += 1
         api.set_teacher_score(b, code, target["id"], None)
     assert seen >= 9  # 三個分級項目，每級都驗到
+
+
+def test_skills_are_listed_from_folder(client, monkeypatch, tmp_path):
+    """設定頁的技能：讀資料夾，新增就出現；只能看清單裡的。"""
+    assert {"作品評量", "成果評鑑"} <= {s["name"] for s in web.settings_view()["skills"]}
+    new = tmp_path / "skills" / "新技能"
+    (new / "參考").mkdir(parents=True)
+    (new / "SKILL.md").write_text("---\nname: 新的\ndescription: 說明: 含冒號\n---\n\n# 內容", "utf-8")
+    (new / "參考" / "範例.md").write_text("範例文字", "utf-8")
+    (tmp_path / "祕密.md").write_text("不能看", "utf-8")
+    monkeypatch.setattr(web, "SKILLS", tmp_path / "skills")
+    assert web.skill_list() == [{"id": "新技能", "name": "新的", "description": "說明: 含冒號"}]
+    status, _, body = client.get("/api/skill?" + urlencode({"id": "新技能"}))
+    assert status == 200
+    assert json.loads(body)["files"] == [{"title": "技能全文", "text": "# 內容"}, {"title": "範例", "text": "範例文字"}]
+    for bad in ("..", "../..", "", "沒有"):
+        assert client.get("/api/skill?" + urlencode({"id": bad}))[0] == 404
+    assert client.get("/api/skill?" + urlencode({"id": "新技能"}), token=False)[0] == 403
