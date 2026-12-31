@@ -827,3 +827,19 @@ table.plan { width: 100%; border-collapse: collapse; }
 .form-new { width: 100%; }
 .form-new label { display: block; }
 .form-new input { display: block; width: 100%; margin: 4px 0 12px; }
+
+/* 學習單原樣 */
+.paper.with-sheet { max-width: 860px; padding: 32px 32px 40px; }
+.sheet-tools { display: flex; justify-content: flex-end; padding: 8px 0; }
+/* ── 成績錨定 ── */
+.anchor-line { display: flex; align-items: center; gap: 8px; margin: 0 4px 12px; }
+.anchor-line button { min-height: 28px; padding: 2px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--wash); color: var(--ink-2); }
+.anchor-line button:hover { background: var(--wash-2); }
+.anchor-line button.on { background: #DCEBDD; color: #1F5A2C; }
+.tip { position: relative; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 999px; border: 1px solid var(--ink-3); font-size: 12px; font-weight: 600; color: var(--ink-3); cursor: help; }
+.tip-text { display: none; position: absolute; top: 26px; right: -40px; z-index: 5; width: 250px; padding: 10px 12px; border-radius: var(--r2); background: var(--content); box-shadow: var(--lift-2); font-size: 13px; font-weight: 400; line-height: 1.6; color: var(--ink); text-align: left; }
+.tip:hover .tip-text, .tip:focus .tip-text { display: block; }
+.anchor-mark { margin-right: 3px; color: #1F6B33; font-size: 13px; font-weight: 800; }
+.row:has(.anchor-mark) { background: #DCEBDD; }
+.row[aria-current="true"]:has(.anchor-mark) { background: var(--tint); }
+.single .side .row:has(.anchor-mark) { gap: 2px; padding: 0 3px; }

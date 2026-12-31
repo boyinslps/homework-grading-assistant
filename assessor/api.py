@@ -6,7 +6,7 @@
 import re
 from pathlib import Path
 
-from . import fetch, ingest, redact, rubric, store
+from . import fetch, ingest, redact, rubric, sheets, store
 from .common import AssessorError, batch_dir, work_dir
 from .identity import MAP_NAME, new_work_code
 from .identity_read import read_map
@@ -349,11 +349,12 @@ def list_works_with_identity(batch: str) -> list[dict]:
     have = set(store.codes(batch))
     r = store.batch_rubric(batch)
     final_max = rubric.final_max(r)
+    title = store.get_batch(batch).get("title") or ""
     out = []
     for code, p in _mapping(batch)["people"].items():
         row = {"code": code, "has_work": code in have, "label": "未繳", "final": None, "final_max": final_max,
                "judgement_no": 0, "teacher_total": None, "teacher_reason": "", "teacher_blind": None,
-               "robot_total": None, "robot_final": None, "robot_pending": 0, **p}
+               "robot_total": None, "robot_final": None, "robot_pending": 0, "anchor": False, **p}
         if code in have:
             pkg, st = store.load_package(batch, code), store.work_state(batch, code, r)
             row.update(kind=pkg["kind"], status=pkg["status"], problems=pkg["problems"],
@@ -361,7 +362,9 @@ def list_works_with_identity(batch: str) -> list[dict]:
                        pending=st["pending"], confirmed=st["confirmed"], stale=st["stale"], final=st["final"],
                        judgement_no=st["judgement_no"],
                        **{k: st[k] for k in ("teacher_total", "teacher_reason", "teacher_blind", "robot_total",
-                                             "robot_final", "robot_pending")})
+                                             "robot_final", "robot_pending", "anchor")})
+            if row["label"] == "待評" and sheets.only_self_checks(pkg, title):  # 跟抽不到文字的空白作品同一種處理
+                row["label"] = "讀不到"
         out.append(row)
     return sorted(out, key=lambda r: (r["class_name"], int(r["seat"]) if r["seat"].isdigit() else 0, r["seat"]))
 

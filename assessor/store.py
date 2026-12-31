@@ -115,6 +115,8 @@ def submit_judgement(batch: str, code: str, judgement: dict) -> dict:
     if not r["items"]:
         raise AssessorError("這份作業還沒有評分標準")
     work_dir(batch, code)
+    from . import anchors  # anchors 也用到 store
+    held = anchors.settle(batch, code, judgement) if isinstance(judgement, dict) else None
     with work_lock(batch, code) as d:
         package = read_json(d / "package.json")
         why = gradable(package)
@@ -137,7 +139,7 @@ def submit_judgement(batch: str, code: str, judgement: dict) -> dict:
         entry = {"no": len(doc["history"]) + 1, "at": now(), "rubric_hash": rubrics.digest(r),
                  "content_hash": content_hash(package), "base_hash": rubrics.base_digest(r),
                  "item_hashes": {i["id"]: rubrics.item_digest(i) for i in r["items"]},
-                 "raw": judgement, "result": result}
+                 "raw": judgement, "result": result, **({"anchor": held} if held else {})}
         doc["history"].append(entry)
         write_json(d / "judgement.json", doc)
     return result
@@ -259,8 +261,18 @@ def _state(d, package, r) -> dict:
     total = sum(i["points"] or 0 for i in items)
     # 換算分：分數還不能定的情況一律不給
     scorable = (cur or teacher["scores"]) and not blocked and label != "需重評" and package.get("status") != "unreadable"
-    final = overall["score"] if overall else rubrics.final_score(used, total) if scorable else None
-    robot_final = rubrics.final_score(used, min(robot["total"], rubrics.max_score(used))) if robot else None
+    held = (cur.get("anchor") if cur else None) or {}
+
+    def near(score):  # 和錨點比過的，分數落在錨點定的範圍
+        if score is None or not held:
+            return score
+        score = score if held["lo"] is None else max(score, held["lo"])
+        return score if held["hi"] is None else min(score, held["hi"])
+
+    touched = any(v.get("points") is not None for v in teacher["scores"].values())  # 老師改過分就照老師的
+    scaled = rubrics.final_score(used, total) if scorable else None
+    final = overall["score"] if overall else scaled if touched else near(scaled)
+    robot_final = near(rubrics.final_score(used, min(robot["total"], rubrics.max_score(used)))) if robot else None
     return {"items": items, "pending": pending, "total": total,
             "ask": [{"id": i["id"], "title": i["title"], "question": i["ask"]} for i in items if i["id"] in asks],
             "teacher_total": overall["score"] if overall else None,
@@ -268,6 +280,7 @@ def _state(d, package, r) -> dict:
             "teacher_blind": overall["blind"] if overall else None,
             "robot_total": robot["total"] if robot else None, "robot_final": robot_final,
             "robot_pending": len(robot["pending"]) if robot else 0,
+            "anchor": bool(teacher.get("anchor")), "anchored": bool(held) and not overall and not touched,
             "final": final, "final_max": rubrics.final_max(r),
             "scale": r.get("scale"), "max": rubrics.max_score(used), "redo": redo, "skipped": sorted(skipped), "praise": pick("praise"), "suggestion": pick("suggestion"),
             "stale": stale, "judged": bool(cur), "confirmed": confirmed, "label": label,

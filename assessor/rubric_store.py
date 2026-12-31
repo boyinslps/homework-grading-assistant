@@ -273,7 +273,18 @@ def update(rubric_id: str, changes: dict) -> dict:
     return {"id": rubric_id, "changed": changed}
 
 
-def revise(base_id: str, remove=None, add=None, title=None, match=(), context=None, in_place=False) -> dict:
+def set_steps(r: dict, points: list) -> None:
+    """換算分段點 [[原始分, 成績], …]，頭尾自動補上最低與最高。只動換算，逐項判斷不用重做。"""
+    total = rubric.max_score(r)
+    scale = r.get("scale") or dict(SCALE)
+    if not isinstance(points, list) or not all(isinstance(p, (list, tuple)) and len(p) == 2 for p in points):
+        raise AssessorError("steps 要像 [[15, 90], [21, 95]]，每組是 [原始分, 成績]")
+    ends = [[0, scale["min"]], [total, scale["max"]]]
+    middle = sorted([list(p) for p in points if p[0] not in (0, total)], key=lambda p: p[0])
+    r["scale"] = dict(scale, steps=[ends[0], *middle, ends[1]])
+
+
+def revise(base_id: str, remove=None, add=None, title=None, match=(), context=None, in_place=False, steps=None) -> dict:
     """只說差別：拿掉 remove（名稱或 id）、加上 add；沒動到的項目原封不動。
     in_place=False 另存一份，不動原本的。新項目沒給配分就沿用被換掉那項的。回傳 {"id","problems"}。"""
     r, path = _found(base_id)
@@ -313,6 +324,8 @@ def revise(base_id: str, remove=None, add=None, title=None, match=(), context=No
                status="draft", draft=True, version=r["version"] + 1 if in_place else 1)
     new.pop("hash_draft", None)
     _refit(new, r)
+    if steps:
+        set_steps(new, steps)
     if context:
         new["context"] = str(context).strip()
     if not in_place:

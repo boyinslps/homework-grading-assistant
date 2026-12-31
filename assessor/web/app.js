@@ -901,7 +901,7 @@ function railRow(w, many) {
     type: "button", class: "row" + (g === "check" ? " wait" : ""), "data-code": w.code,
     title: [`${w.seat} 號 ${w.name}`, many ? w.class_name : "", note].filter(Boolean).join("　"),
     "aria-current": w.code === S.code ? "true" : null, "data-done": g === "done" ? "" : null, onclick: () => openWork(w.code),
-  }, h("span", { class: "seat", title: seatHint(w.seat, null) }, seatText(w.seat)), h("span", { class: "name" }, w.name), h("span", { class: "num" }, score(w)));
+  }, h("span", { class: "seat", title: seatHint(w.seat, null) }, seatText(w.seat)), h("span", { class: "name" }, w.name), h("span", { class: "num" }, w.anchor ? h("span", { class: "anchor-mark", title: "成績錨點" }, "錨") : null, score(w)));
 }
 
 function drawRail(box) {
@@ -1489,8 +1489,74 @@ function releaseCard(m) {
   return [h("p", { class: "banner" }, "畫面裡有沒有姓名，還沒檢查　", show), strip];
 }
 
+// 學習單原本的樣子：只有題目，學生的答案填在原位。放進 shadow DOM，樣式不會跑到評分頁
+function fillSheet(root, sections) {
+  const said = new Map(sections.map((q) => [q.qid, q.segments.map((t) => t.text)]));
+  root.querySelectorAll("[data-q]").forEach((e) => {
+    const lines = said.get(e.dataset.q) || [];
+    const all = "、" + lines.join("、") + "、";
+    if (e.dataset.write) {
+      e.classList.add("qs-write");
+      e.textContent = lines.join("\n") || "沒有寫";
+      e.classList.toggle("qs-none", !lines.length);
+    } else if (e.dataset.mark) {
+      if (lines[0]) e.classList.add("mk-" + lines[0]);
+    } else if (e.dataset.star) {
+      const on = Number(e.dataset.val) <= Number(lines[0] || 0);
+      e.textContent = on ? "★" : "☆";
+      e.classList.add("qs-star");
+    } else {
+      const v = { True: "1", False: "0" }[lines[0]] || null;
+      const on = v !== null && /^[01]$/.test(e.dataset.val) ? v === e.dataset.val : all.includes("、" + e.dataset.val + "、") || all.includes("「" + e.dataset.val + "」");
+      e.classList.add(on ? "qs-on" : "qs-off");
+    }
+  });
+  root.querySelectorAll("[data-card]").forEach((c) => {
+    if (!c.dataset.card.split(" ").some((q) => said.has(q) && said.get(q).length)) c.classList.add("qs-empty");
+  });
+}
+const SHEET_CSS = `:host{display:block;color:#1e293b;font-size:16px;line-height:1.6}
+[data-card]{margin-bottom:14px}[data-card]>*{margin-bottom:0!important}
+button,div,p,span{pointer-events:none}button{cursor:default}img{max-width:100%;height:auto}
+.qs-on{outline:3px solid #0062C4;outline-offset:1px;background:#0062C4!important;color:#fff!important;font-weight:700}
+.qs-on *{color:#fff!important}.qs-off{opacity:.5}.qs-star{color:#B96A00!important;font-size:28px}
+.qs-write{white-space:pre-wrap;overflow-wrap:anywhere;width:100%!important;max-width:none!important;min-height:44px;height:auto!important;background:#FFF8EC!important;border:2px solid #0062C4;border-radius:12px;padding:8px 12px;font-weight:700;text-align:left}
+.qs-none{border:2px dashed #94a3b8;color:#64748b;font-weight:400}
+.qs-extra{background:#FFF8EC;border:4px solid #7dd3fc;border-radius:24px;padding:20px}.qs-extra p{margin:0 0 8px;font-size:20px;font-weight:700}
+.qs-empty{position:relative}.qs-empty::after{content:"沒有作答";position:absolute;top:12px;right:16px;font-size:13px;color:#64748b;background:#FFF8EC;border-radius:8px;padding:2px 8px}`;
+const sheetCache = {};
+async function sheetPaper(host) {
+  const batch = S.batch, sections = S.work.sections;
+  sheetCache[batch] = sheetCache[batch] || call("/api/sheet?" + qs({ batch }));
+  let sheet;
+  try { sheet = await sheetCache[batch]; } catch (e) { delete sheetCache[batch]; throw e; }
+  const root = host.shadowRoot || host.attachShadow({ mode: "open" });
+  const css = new CSSStyleSheet();
+  css.replaceSync(sheet.css + SHEET_CSS);
+  root.adoptedStyleSheets = [css];
+  const asked = new Set(sections.map((q) => q.qid));  // 這一班的版本沒有的題目不顯示
+  root.replaceChildren(...sheet.cards.filter((c) => c.qids.some((q) => asked.has(q))).map((c) => {
+    const box = h("div", { "data-card": c.qids.join(" ") });
+    box.append(...document.importNode(new DOMParser().parseFromString(c.html, "text/html").body, true).childNodes);
+    return box;
+  }));
+  root.querySelectorAll("img").forEach((i) => { i.loading = "eager"; });
+  const shown = new Set(sheet.cards.flatMap((c) => c.qids));
+  root.append(...sections.filter((q) => !shown.has(q.qid) && q.segments.length).map((q) => h("div", { class: "qs-extra", "data-card": q.qid },
+    h("p", null, q.prompt || q.title), h("div", { "data-q": q.qid, "data-write": "1" }))));  // 底稿沒有的題目也要看得到答案
+  fillSheet(root, sections);
+}
+
 function textPaper(person, pkg) {
   const qsec = S.work.sections;
+  if (qsec && S.work.sheet) {
+    const words = h("div", { hidden: S.words !== true }, qsec.map((q) => h("section", { class: "qsec", "data-qid": q.qid }, h("h3", null, q.prompt || q.title),
+      q.empty ? h("p", { class: "blank" }, q.empty) : q.segments.map(seg))));
+    const host = h("div", { class: "sheet-view", hidden: S.words === true });
+    const flip = button(S.words ? "看學習單" : "只看答案", () => showWords(!S.words), { class: "link", id: "sheet-flip" });
+    run(async () => { await sheetPaper(host); return ""; });
+    return h("article", { class: "paper with-sheet" }, paperHead(person), h("div", { class: "sheet-tools" }, flip), host, words);
+  }
   let body;
   if (qsec) {
     body = qsec.map((q) => h("section", { class: "qsec", "data-qid": q.qid }, h("h3", null, q.prompt || q.title),
@@ -1643,7 +1709,19 @@ function markText(node, range) {
   body.replaceChildren(t.slice(0, a), h("mark", null, t.slice(a, b)), t.slice(b));
 }
 
+// 學習單與純答案切換；看評分依據時要標出原文，先切到純答案
+function showWords(on) {
+  const flip = $("#sheet-flip");
+  if (!flip) return;
+  S.words = on;
+  flip.textContent = on ? "看學習單" : "只看答案";
+  const host = document.querySelector("#content .sheet-view");
+  host.hidden = on;
+  host.nextElementSibling.hidden = !on;
+}
+
 function showEvidence(ev) {
+  if (ev.quote !== undefined || ev.segment !== undefined) showWords(true);
   clearHits();
   const frames = S.work.media.frames;
   const paged = Boolean($("#pageimg"));
@@ -1834,7 +1912,7 @@ function shownScore() {
     changed = changed || e.points.value !== e.before.points || S.edits.force.has(e.row.id);
   }
   const final = changed ? (pkg.status === "unreadable" ? null : state.finals[total]) : state.final;
-  return { n: final === null || final === undefined ? "?" : String(final), why: "" };
+  return { n: final === null || final === undefined ? "?" : String(final), why: !changed && state.anchored ? "依成績錨點" : "" };
 }
 
 const questions = () => S.edits.items.filter((e) => e.asks).flatMap((entry) => entry.asks.map((q) => ({ entry, q })));
@@ -1995,10 +2073,25 @@ function actions(primary) {
     onclick: () => prev && openWork(prev.code) }, icon("chevron-left")), primary);
 }
 
+const ANCHOR_TIP = "以這個分數，當作和這份完成度相似的標準。可以設很多份；分數相同的，每一份都是這個分數的標準。Claude 評分時會先參考。";
+function anchorNode(w) {
+  const { state } = S.work;
+  if (state.final === null && !state.anchor) return null;
+  const on = state.anchor;
+  return h("div", { class: "anchor-line" },
+    action(on ? "取消成績錨定" : "設為成績錨定", async () => {
+      await saveAll();
+      await call("/api/anchor", { batch: S.batch, code: w.code, on: !on });
+      await reload();
+      return on ? "已取消錨定" : "已設為成績錨點";
+    }, { class: on ? "on" : "", id: "anchor" }),
+    h("span", { class: "tip", tabindex: "0", role: "note", "aria-label": ANCHOR_TIP }, "?", h("span", { class: "tip-text", "aria-hidden": "true" }, ANCHOR_TIP)));
+}
+
 function bodyNodes(w) {
   if (S.edits.covered) return [headNode()];
   const waiting = w.label === "待評" || w.label === "處理中";
-  return [...alerts(w), waiting && !S.editing ? null : headNode(), itemsNode(), S.editing ? editNode() : null, ...wordsNode(w),
+  return [...alerts(w), waiting && !S.editing ? null : headNode(), anchorNode(w), itemsNode(), S.editing ? editNode() : null, ...wordsNode(w),
     w.confirmed ? action("取消確認", async () => {
       await call("/api/confirm", { batch: S.batch, works: [{ code: w.code }], confirmed: false });
       await reload();

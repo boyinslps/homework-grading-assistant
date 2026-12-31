@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from . import api, export, gradebook, plan, roster, rubric, semester, store, scoring, twins
+from . import anchors, api, export, gradebook, plan, roster, rubric, semester, sheets, store, scoring, twins
 from .common import FRAME_RE, ROOT, AssessorError, data_root, rubrics_dir
 
 HOST, PORT = "127.0.0.1", 8795
@@ -664,7 +664,9 @@ def work_view(batch: str, code: str) -> dict:
     people = {w["code"]: w for w in api.list_works_with_identity(batch)}
     person = people.get(code, {})
     pkg = data["package"]
-    titles = api.question_titles(next(b.get("rubric") for b in api.list_batches() if b["id"] == batch))
+    info = store.get_batch(batch)
+    titles = api.question_titles(info.get("rubric"))
+    pkg = sheets.drop_self_checks(pkg, info.get("title") or "")
     extra = {f["id"]: f for f in pkg.get("frames") or []}
     listed = lambda key: [{"id": i, "time": t, "label": extra.get(i, {}).get("label") or "",
                            "page": extra.get(i, {}).get("page")} for i, t, _ in media[key]]
@@ -677,7 +679,7 @@ def work_view(batch: str, code: str) -> dict:
             row["level_desc"] = desc
     add_blocks(pkg)
     view = pkg.get("view") or {"video": "video", "text": "text", "pages": "pages"}.get(pkg.get("kind"), "gallery")
-    return {"sections": sections(pkg, titles), "code": code, "state": data["state"],
+    return {"sections": sections(pkg, titles), "sheet": bool(sheets.for_title(info.get("title") or "")), "code": code, "state": data["state"],
             "twins": _named(people, look_alikes(batch).get(code)),
             "person": {k: person.get(k) for k in ("class_name", "seat", "name")},
             "package": dict({k: pkg.get(k) for k in ("kind", "status", "text", "transcript", "frames_state", "title")},
@@ -924,6 +926,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"state": _need("connections", "canva_state")()})
             if path == "/api/settings":
                 return self._json(settings_view())
+            if path == "/api/sheet":
+                sheet = sheets.for_title(store.get_batch(batch).get("title") or "") or {}
+                return self._json({k: sheet.get(k) for k in ("css", "cards")})
             if path == "/api/forms":
                 return self._json({"forms": form_list()})
             if path == "/api/skill":
@@ -1054,6 +1059,11 @@ def _save(server, b):
         api.set_teacher_score(batch, code, str(it.get("id")), it.get("points"), it.get("comment"))
     if b.get("praise") is not None or b.get("suggestion") is not None:
         api.set_teacher_feedback(batch, code, b.get("praise"), b.get("suggestion"))
+    return {}
+
+
+def _anchor(server, b):
+    anchors.set_anchor(_field(b, "batch"), _field(b, "code"), b.get("on") is True)
     return {}
 
 
@@ -1316,7 +1326,7 @@ ACTIONS = {"/api/calibrate": _calibrate, "/api/semester_column": _semester_colum
            "/api/roster_edit": _roster_edit, "/api/gradebook": _gradebook, "/api/plan": _plan, "/api/esscore_preview": _esscore_preview,
            "/api/esscore_fill": _esscore_fill, "/api/esscore_roster": _esscore_roster, "/api/rubric_approve": _rubric_approve,
            "/api/to_platform": _to_platform, "/api/create": _create, "/api/roster": _roster, "/api/links": _links, "/api/process": _process,
-           "/api/release": _release, "/api/save": _save, "/api/confirm": _confirm,
+           "/api/release": _release, "/api/save": _save, "/api/anchor": _anchor, "/api/confirm": _confirm,
            "/api/firebase_classes": _firebase_classes, "/api/fetch_firebase": _fetch_firebase,
            "/api/classroom_courses": _courses, "/api/classroom_coursework": _coursework,
            "/api/fetch_classroom": _fetch_classroom, "/api/export": _export}

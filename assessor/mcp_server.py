@@ -17,7 +17,7 @@ import webbrowser
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import fetch, rubric, rubric_store, store, twins, plan
+from . import anchors, fetch, rubric, rubric_store, sheets, store, twins, plan
 from .common import BATCH_RE, FRAME_RE, ROOT, AssessorError, data_root, is_locked, read_json, work_dir
 from .job import scrub
 
@@ -230,9 +230,11 @@ def _auto_metrics(batch: str) -> dict:
 
 def _todo(batch: str) -> list[tuple]:
     """還要評的作品 [(代號, 作品包, 狀態)]。"""
-    out = []
+    out, title = [], store.get_batch(batch).get("title") or ""
     for code in store.codes(batch):
         pkg, st = store.load_package(batch, code), store.work_state(batch, code)
+        if sheets.only_self_checks(pkg, title):
+            continue
         open_ = not st["confirmed"] or (st["teacher_total"] is not None and not st["judged"])
         if open_ and (not st["judged"] or st["stale"]) and store.gradable(pkg) is None:
             out.append((code, pkg, st))
@@ -357,6 +359,10 @@ def prepare_grading(key: str, class_name: str | None = None, rubric_id: str | No
         step = "沒有現成標準可套：用 draft_rubric(batch=\"%s\", ...) 擬 3～5 項再評。" % batch
     if r.get("rubric"):
         r = {**r, "rubric": {**r["rubric"], "會看": _criteria(store.batch_rubric(batch))}}
+    if found := _anchors(batch):
+        extra["錨點"] = found
+        if not r.get("rubric"):
+            step += " 先看「錨點」再擬標準，讓標準算出來和錨點的成績一致。"
     note = _void_note(batch)
     if note:
         extra["注意"] = note
@@ -370,7 +376,7 @@ def prepare_grading(key: str, class_name: str | None = None, rubric_id: str | No
 def draft_rubric(title: str = "", items: list[dict] | None = None, batch: str | None = None, kind: str = "any",
                  context: str = "", match: list[str] | None = None, rubric_id: str | None = None,
                  remove: list[str] | None = None, add: list[dict] | None = None,
-                 keep_for_future: bool = False) -> str:
+                 keep_for_future: bool = False, steps: list[list[int]] | None = None) -> str:
     """擬或改評分標準並套到 batch，不用等老師核可。改了只影響這份作業：現成標準不會被改壞，也不會自動套到以後的作業。
     老師要改時只說差別：draft_rubric(batch=…, remove=["自己的想法或做法"], add=[{"name":"有沒有操作說明","look":["有寫怎麼玩"]}])。
     沒提到的項目原封不動、原判斷保留；新項目不給 points 就沿用被換掉那項的配分。改一項＝add 同名的項目。
@@ -381,7 +387,9 @@ def draft_rubric(title: str = "", items: list[dict] | None = None, batch: str | 
      {"name":"內容多寡","points":24,"levels":{"4":"具體完整","2":"大致有","1":"只有一兩句","0":"幾乎空白"},"ask":{"0":true}},
      {"name":"至少 2 個角色","points":5,"auto":{"metric":"sprites","min":2}}]
     ask 表示選到（look 項目是沒做到）就請老師決定。auto 由程式算（min、max、equals），只在老師提出數量要求時用，
-    metric 只能用「可自動算的數據」。配分加總不必是 100。寫「有做到什麼」，不寫扣分條件。"""
+    metric 只能用「可自動算的數據」。配分加總不必是 100。寫「有做到什麼」，不寫扣分條件。
+    老師設了成績錨點時，標準要能把錨點算成老師給的分數：先看 prepare_grading 或 next_works 給的「錨點」再擬或改。
+    只是換算對不上，用 steps=[[原始分, 成績], …] 改換算就好（不必寫 0 分和滿分那兩組），已經評過的不用重評。"""
     info = store.get_batch(batch) if batch else {}
     base = rubric_id or info.get("rubric")
     job = str((info.get("source") or {}).get("title") or info.get("title") or title).strip()
@@ -397,7 +405,7 @@ def draft_rubric(title: str = "", items: list[dict] | None = None, batch: str | 
     if items is None:
         if not base:
             raise AssessorError("還沒有可以改的評分標準，請給完整的 items")
-        made = rubric_store.revise(base, remove, add, shown, future, context, in_place=own)
+        made = rubric_store.revise(base, remove, add, shown, future, context, in_place=own, steps=steps)
     elif own and rubric_id:
         rubric_store.update(rubric_id, {"title": shown, "items": items, "match": future,
                                         **({"context": context} if context else {})})
@@ -420,7 +428,47 @@ def draft_rubric(title: str = "", items: list[dict] | None = None, batch: str | 
            "problems": made["problems"]}
     if note:
         out["注意"] = note
+    if batch and (found := _anchors(batch)):
+        out["錨點"] = found
     return _reply(out, step)
+
+
+ANCHOR_HELP = ("老師標的標準作品：完成度像它，就是它的分數；同分的有好幾份，每一份都算那個分數。評分先和錨點比，再逐項判斷，"
+               "交回時在該件加一個欄位：差不多加 \"similar_to\": \"錨點代號\"（直接用那個分數）；明顯比某個錨點好加 \"better_than\"、"
+               "明顯比較差加 \"worse_than\"，兩個都寫就是介於中間，分數會落在那個範圍。逐項判斷照實寫，不要為了湊分數改。")
+
+
+def _anchors(batch: str) -> dict | None:
+    """給 Agent 看的錨點：每個分數最多 2 份、共 8 份，附內容與逐項得分。"""
+    seen, out, apart = {}, [], []
+    for a in anchors.find(batch):
+        seen[a["score"]] = seen.get(a["score"], 0) + 1
+        if seen[a["score"]] > 2 or len(out) >= 8:
+            continue
+        pkg, st = store.load_package(a["batch"], a["code"]), store.work_state(a["batch"], a["code"])
+        entry = _work_entry(a["code"], sheets.drop_self_checks(pkg, store.get_batch(a["batch"]).get("title") or ""))
+        body = json.dumps(entry["作品內容"], ensure_ascii=False)
+        row = {"code": a["code"], "成績": a["score"], "作品內容": entry["作品內容"] if len(body) <= 3000 else body[:3000] + "…（後面省略）",
+               "圖片": len(entry["圖片清單"])}
+        if a["batch"] != batch:
+            row["batch"] = a["batch"]
+        if st["judged"]:
+            row["逐項得分"] = {i["title"]: "%s/%s" % (i["points"], i["max"]) for i in st["items"] if i["mode"] != "feedback"}
+            row["原始分"] = st["total"]
+            by = anchors.by_rubric(a["batch"], a["code"])
+            if by is not None and by != a["score"]:
+                row["目前標準會算成"] = by
+                apart.append(a["code"])
+        out.append(row)
+    if not out:
+        return None
+    found = {"怎麼用": ANCHOR_HELP, "作品": out}
+    if any(r["圖片"] for r in out):
+        found["看圖"] = "要看錨點的圖片，用 get_frames(該錨點的 batch（沒寫就是這份作業）, code, 圖片代號)。"
+    if apart:
+        found["標準要先改"] = ("目前的標準算出來和錨點不同：" + "、".join(apart)
+                          + "。先用 draft_rubric(batch=…, steps=…) 調換算，或用 remove／add 改項目，讓標準對得上錨點，再評其他作品。")
+    return found
 
 
 def _template(r: dict, code: str) -> dict:
@@ -482,13 +530,14 @@ def next_works(batch: str, limit: int = 5, show_rubric: bool = False) -> list:
     works, images, size, guides = [], [], 0, {}
     scored = [i["id"] for i in r["items"] if i["mode"] != "feedback"]
     needed = set()  # 還要判斷的項目
+    title = store.get_batch(batch).get("title") or ""
     for code, pkg, st in todo:
         redo = set(st["redo"]) if st["judged"] else set(scored) - set(st["skipped"])
         needed |= redo
     for code, pkg, st in todo:
         if len(works) >= max(1, min(int(limit), 10)):
             break
-        entry, pics = _work_entry(code, pkg), _work_images(batch, code, pkg)
+        entry, pics = _work_entry(code, sheets.drop_self_checks(pkg, title)), _work_images(batch, code, pkg)
         if st["judged"] and set(st["redo"]) < set(scored) - set(st["skipped"]):
             entry["只需判斷"] = st["redo"]
         elif st["skipped"]:
@@ -504,15 +553,20 @@ def next_works(batch: str, limit: int = 5, show_rubric: bool = False) -> list:
     head = {"batch": batch, "還沒評": len(todo), "這次給": len(works)}
     if not works:
         return [_reply({**head, "works": []}, "沒有要評的作品了。呼叫 grading_status(\"%s\")。" % batch)]
-    shown = (batch, rubric.digest(r))
+    marks = [[a["code"], a["score"]] for a in anchors.find(batch)]
+    shown = (batch, rubric.digest(r) + json.dumps(marks))  # 錨點換了也要再給一次
     if show_rubric or shown not in _rubric_shown:
         _rubric_shown.add(shown)
         _rubric_shown.difference_update({x for x in _rubric_shown if x[0] == batch and x != shown})
         _rubric_shown.add(shown)
         part = dict(r, items=[i for i in r["items"] if i["mode"] == "feedback" or i["id"] in needed])
+        if found := _anchors(batch):
+            head["錨點"] = found
         head["上限"] = "一次最多給 %d 件（圖片共 %d 張，圖或字多就少給）" % (max(1, min(int(limit), 10)), MAX_IMAGES)
         head.update(規準={k: part[k] for k in ("title", "context", "items", "reference") if k in part},
                     交回格式=_template(part, "W-XXXXXX"), 證據=EVIDENCE_HELP + ' auto 項目由程式算，不用交。')
+    elif marks:
+        head["錨點"] = "先和錨點比：" + "、".join("%s＝%s 分" % tuple(m) for m in marks[:8])
     if guides:
         head["看法"] = guides
         _rubric_shown.update((batch, k) for k in guides)
@@ -532,6 +586,7 @@ def next_works(batch: str, limit: int = 5, show_rubric: bool = False) -> list:
 
 def submit_judgements(batch: str, judgements: list[dict]) -> str:
     """一次交回多件判斷。每件 {"code":"W-…","items":[…],"feedback":{"praise":…,"suggestion":…}}（格式見 next_works）。
+    有成績錨點時，每件可加 similar_to、better_than、worse_than（填錨點代號），分數以錨點為準。
     分數由程式算，回傳每件換算後的分數與要老師決定的問題；寫錯引文或圖片代號的可以改好重交。"""
     saved, problems, scores = 0, [], []
     for j in judgements:
