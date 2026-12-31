@@ -255,7 +255,7 @@ def overview() -> dict:
                     "review": review, "classes": sorted(classes),
                     "category": categories.get(info.get("rubric")) or "其他", "rubric": info.get("rubric")})
     out.sort(key=lambda b: str(b["created"]), reverse=True)
-    return {"batches": out, "platform": platform_ready()}
+    return {"batches": out, "platform": platform_ready(), "root": str(ROOT)}
 
 
 def report() -> dict:
@@ -395,6 +395,53 @@ def skill_view(skill: str) -> dict:
             text = text.lstrip().removeprefix("# " + info["name"] + "\n")  # 視窗標題已經有名稱
         out.append({"title": "技能全文" if p == main else p.stem, "text": text.strip()})
     return {**info, "files": out}
+
+
+FORMS = ROOT / "data" / "表件格式"  # 學校的空白表件只留本機
+FORM_SKILL = "成果評鑑"
+FORM_TYPES = (".docx", ".doc", ".odt", ".pdf", ".xlsx", ".xls", ".ods")
+
+
+def form_save(name: str, filename: str, data: bytes, new: bool) -> dict:
+    """把老師選的空白檔複製進表件格式；同名的表件或檔案都不覆蓋。"""
+    clean = lambda t: re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", t).strip(" .")  # noqa: E731
+    folder_name, file_name = clean(name)[:60].strip(" ."), clean(filename)
+    if not folder_name:
+        raise HttpError(400, "請填表件名稱")
+    if Path(file_name).suffix.lower() not in FORM_TYPES or not Path(file_name).stem:
+        raise HttpError(400, "請選 Word、Excel、ODF 或 PDF 檔")
+    if not data:
+        raise HttpError(400, f"「{file_name}」是空的")
+    folder = FORMS / folder_name
+    if new and folder.exists():
+        raise HttpError(409, f"已經有「{folder_name}」，請換個名稱")
+    if not new and not folder.is_dir():
+        raise HttpError(404, "找不到這份表件")
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(folder / file_name, "xb") as f:
+            f.write(data)
+    except FileExistsError:
+        raise HttpError(409, f"已經有「{file_name}」") from None
+    return {"id": folder_name}
+
+
+def form_list() -> list:
+    """表件格式底下一個資料夾一份表件；名稱、說明、用哪個技能可寫在 表件.json，沒寫就用資料夾名與成果評鑑。"""
+    skills = {s["id"] for s in skill_list()}
+    out = []
+    for d in sorted(p for p in FORMS.glob("*") if p.is_dir()):
+        files = sorted(f.name for f in d.iterdir() if f.is_file() and f.name != "表件.json" and not f.name.startswith(("~$", ".")))
+        try:
+            info = json.loads((d / "表件.json").read_text("utf-8-sig"))
+        except (OSError, ValueError):
+            info = {}
+        if not isinstance(info, dict):
+            info = {}
+        skill = info.get("skill") if info.get("skill") in skills else FORM_SKILL
+        out.append({"id": d.name, "name": str(info.get("name") or d.name), "note": str(info.get("note") or ""),
+                    "files": files, "skill": skill, "path": d.relative_to(ROOT).as_posix() if d.is_relative_to(ROOT) else str(d)})
+    return out
 
 
 def settings_view() -> dict:
@@ -877,6 +924,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"state": _need("connections", "canva_state")()})
             if path == "/api/settings":
                 return self._json(settings_view())
+            if path == "/api/forms":
+                return self._json({"forms": form_list()})
             if path == "/api/skill":
                 return self._json(skill_view(q.get("id", "")))
             if path == "/api/rubric":
@@ -899,6 +948,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._upload(q, length)
         if path == "/api/roster_file":
             return self._roster_file(q, length)
+        if path == "/api/form_file":
+            if length > 20 * 1024 * 1024:
+                raise HttpError(413, "表件檔超過 20 MB")
+            return self._json(form_save(q.get("name", ""), q.get("filename", ""), self.rfile.read(length), q.get("new") == "1"))
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
             raise HttpError(415, "格式不對")
         if length > MAX_JSON:
@@ -1060,6 +1113,19 @@ def _open_folder(server, b):
     folder = folder_path()
     folder.mkdir(parents=True, exist_ok=True)
     os.startfile(folder)  # noqa: S606  只開設定好的收件匣
+    return {"folder": str(folder)}
+
+
+def _open_forms(server, b):
+    """打開表件格式資料夾，或其中一份；只認清單裡的，不拿網頁傳來的字去組路徑。"""
+    folder = FORMS
+    if b.get("id"):
+        found = next((f["id"] for f in form_list() if f["id"] == b["id"]), None)
+        if not found:
+            raise HttpError(404, "找不到這份表件")
+        folder = FORMS / found
+    folder.mkdir(parents=True, exist_ok=True)
+    os.startfile(folder)  # noqa: S606
     return {"folder": str(folder)}
 
 
@@ -1242,7 +1308,7 @@ def _semester_export(server, b):
 
 ACTIONS = {"/api/calibrate": _calibrate, "/api/semester_column": _semester_column, "/api/semester_missing": _semester_missing,
            "/api/semester_score": _semester_score, "/api/semester_refresh": _semester_refresh,
-           "/api/semester_export": _semester_export, "/api/open_export": _open_export, "/api/open_folder": _open_folder, "/api/set_folder": _set_folder, "/api/set_platform": _set_platform,
+           "/api/semester_export": _semester_export, "/api/open_export": _open_export, "/api/open_folder": _open_folder, "/api/open_forms": _open_forms, "/api/set_folder": _set_folder, "/api/set_platform": _set_platform,
            "/api/set_key": _set_key, "/api/google_connect": _google_connect,
            "/api/google_disconnect": _google_disconnect,
            "/api/canva_connect": _canva_connect, "/api/canva_disconnect": _canva_disconnect, "/api/rubric_update": _rubric_update,

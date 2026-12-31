@@ -467,3 +467,45 @@ def test_skills_are_listed_from_folder(client, monkeypatch, tmp_path):
     for bad in ("..", "../..", "", "沒有"):
         assert client.get("/api/skill?" + urlencode({"id": bad}))[0] == 404
     assert client.get("/api/skill?" + urlencode({"id": "新技能"}), token=False)[0] == 403
+
+
+def test_forms_listed_from_folder(client, monkeypatch, tmp_path):
+    """表件格式：一個資料夾一份表件，沒寫說明也能用；只能打開清單裡的。"""
+    base = tmp_path / "表件格式"
+    for name in ("甲表", "乙表"):
+        (base / name).mkdir(parents=True)
+        (base / name / "空白.docx").write_bytes(b"x")
+    (base / "乙表" / "~$空白.docx").write_bytes(b"x")
+    (base / "乙表" / "表件.json").write_text(json.dumps({"name": "乙", "note": "說明", "skill": "../不存在"}), "utf-8")
+    opened = []
+    monkeypatch.setattr(web, "FORMS", base)
+    monkeypatch.setattr(web.os, "startfile", opened.append, raising=False)
+    status, _, body = client.get("/api/forms")
+    forms = {f["id"]: f for f in json.loads(body)["forms"]}
+    assert status == 200 and set(forms) == {"甲表", "乙表"}
+    assert (forms["甲表"]["name"], forms["甲表"]["skill"]) == ("甲表", "成果評鑑")
+    assert (forms["乙表"]["name"], forms["乙表"]["skill"], forms["乙表"]["files"]) == ("乙", "成果評鑑", ["空白.docx"])
+    web._open_forms(None, {"id": "甲表"})
+    assert opened == [base / "甲表"]
+    with pytest.raises(web.HttpError):
+        web._open_forms(None, {"id": "../.."})
+    assert client.get("/api/forms", token=False)[0] == 403
+
+
+def test_form_added_from_page(client, monkeypatch, tmp_path):
+    """新增表件：選的檔案複製進來，不覆蓋、跳不出資料夾。"""
+    base = tmp_path / "表件格式"
+    monkeypatch.setattr(web, "FORMS", base)
+    add = lambda data=b"x", **q: client.post("/api/form_file?" + urlencode(q), data)  # noqa: E731
+    assert add(name="觀課表", filename="甲.docx", new="1") == (200, {"id": "觀課表"})
+    assert add(name="觀課表", filename="乙.pdf")[0] == 200
+    assert web.form_list()[0]["files"] == ["乙.pdf", "甲.docx"]
+    assert add(b"y", name="觀課表", filename="丙.docx", new="1")[0] == 409
+    assert add(b"y", name="觀課表", filename="甲.docx")[0] == 409
+    assert (base / "觀課表" / "甲.docx").read_bytes() == b"x"
+    assert add(name="觀課表", filename="壞.exe")[0] == 400
+    assert add(name=" ..", filename="甲.docx", new="1")[0] == 400
+    assert add(b"", name="空", filename="甲.docx", new="1")[0] == 400
+    assert add(name="../外面", filename="../甲.docx", new="1")[0] == 200
+    assert not (tmp_path / "外面").exists()
+    assert not list(tmp_path.glob("*.docx")) and not list(base.glob("*.docx"))

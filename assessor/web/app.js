@@ -130,9 +130,9 @@ function ask(title, lines, okText, cancelText = "取消") {
 const HELP = [
   "平常要改作業、看成績：開「啟動老師介面.bat」，黑色視窗不要關。",
   "1. 名單（學期初一次）：首頁右上「學生名單」，按「匯入名單」（Excel 等檔案）或「從成績系統讀名單」。可以逐筆改，按 × 刪除。",
-  "2. 請 Claude 評分：跟 Claude 說要評哪一班、哪一份作業，例如「幫我評 502 班的火山報告」。",
+  "2. 請 Claude 評分：跟 Claude 說要評哪一班、哪一份作業，例如「幫我評 502 班的火山報告」。看到「交給 Claude」可以直接按：會開新對話、文字先填好，按送出才開始。",
   "3. 看結果、做決定：點班級，再選作業。標成「要你決定」的先處理，同樣原因的可以按「一起決定」。",
-  "4. 評分標準：在作業頁按「評分標準」。沒問題按「確認評分標準」；要改就改完按「儲存並要求重評」，再把畫面上那句話貼給 Claude。",
+  "4. 評分標準：在作業頁按「評分標準」。沒問題按「確認評分標準」；要改就改完按「儲存並要求重評」，再按「交給 Claude」。",
   "5. 確認分數：核對後按「確認」。要送評分平台，從右上「⋯」選「送到評分平台」，再到教師端按「匯入」。",
   "6. 學期成績：首頁「學期成績」，點進去直接看，上面可切換「平常、定期」或「單一」。「平常、定期」分第一、二、三次評量，可加入作業或平時考、填定期分數，先填一次學校規定的平常比例。「單一」直接看或填最終成績。",
   "7. 填進成績系統：成績系統先打開「輸入階段成績」畫面，在學期成績頁按「填入成績系統」，看過「原值 → 新值」再確認。填完自己到成績系統核對，按「儲存成績」。",
@@ -258,6 +258,7 @@ function readHash() {
   if (a === "settings") return { page: "settings", batch: S.batch };
   if (a === "semester") return { page: "semester", batch: S.batch, cls: b };
   if (a === "roster") return { page: "roster", batch: "" };
+  if (a === "forms") return { page: "forms", batch: "" };
   if (a === "gradebook") return { page: "gradebook", batch: "", cls: b && decodeURIComponent(b) };
   if (a === "report") return { page: "report", batch: "", cls: b && decodeURIComponent(b) };
   if (a === "class" && b) return { page: "class", batch: "", cls: decodeURIComponent(b) };
@@ -271,6 +272,7 @@ function hashOf(page, batch) {
   if (page === "settings") return "#/settings";
   if (page === "semester") return "#/semester/" + S.semClass;
   if (page === "roster") return "#/roster";
+  if (page === "forms") return "#/forms";
   if (page === "gradebook") return "#/gradebook/" + encodeURIComponent(S.cls || "");
   if (page === "report") return "#/report/" + encodeURIComponent(S.cls || "");
   if (page === "class") return "#/class/" + encodeURIComponent(S.cls);
@@ -347,7 +349,7 @@ async function route() {
       const book = firstBook(to.cls);
       if (book) { S.mode = to.mode = "all"; Object.assign(to, { page: "grade", batch: book.id, code: "" }); } else to.page = "home";
     }
-    if (["home", "roster", "report", "gradebook"].includes(to.page)) {  // 這幾頁只用清單，不讀任何一份作業
+    if (["home", "roster", "forms", "report", "gradebook"].includes(to.page)) {  // 這幾頁只用清單，不讀任何一份作業
       Object.assign(S, { page: to.page, batch: "", code: "", work: null, view: null, table: null, open: "", cls: to.cls || S.cls });
       syncHash(false);
       const main = $("#main");
@@ -463,7 +465,7 @@ async function planDrawer(grade, gradeName) {
   const back = h("div", { class: "drawer-back", onclick: (e) => { if (e.target === back) shut(); } },
     h("aside", { class: "drawer", role: "dialog", "aria-modal": "true", "aria-label": `${gradeName}的作業` },
       h("div", { class: "drawer-top" }, h("h2", null, `${gradeName}的作業`), button("關閉", shut)),
-      h("p", { class: "legend" }, "設定好之後，把這句話貼給 Claude：", h("b", null, sentence), " ", button("複製", () => copy(sentence))),
+      h("p", { class: "legend" }, "設定好之後，把這句話交給 Claude：", h("b", null, sentence), " ", toClaude(sentence), " ", action("複製", () => copy(sentence))),
       h("div", { class: "sheet" }, h("table", { class: "plan" }, h("thead", null, h("tr", null, ["作業", "評分標準", "已抓班級", "作業表"].map((t) => h("th", null, t)))),
         h("tbody", null, rows.length ? rows : h("tr", null, h("td", { colspan: "4" }, "還沒有作業"))))),
       page.node,
@@ -754,17 +756,17 @@ async function rosterParts() {
 }
 
 function levelHeader() {
-  const inRoster = ["roster", "report", "gradebook"].includes(S.page);
+  const inRoster = ["roster", "forms", "report", "gradebook"].includes(S.page);
   $("#toolbar").replaceChildren(h("div", { class: "tb-start" },
     inRoster ? h("button", { type: "button", class: "icon-btn", title: "回到班級", "aria-label": "回到班級", onclick: () => goClass("") }, icon("chevron-left")) : null,
-    h("h1", { class: "switcher" }, h("span", null, S.page === "gradebook" ? "學期成績" : S.page === "report" ? "學生成績" : inRoster ? "學生名單" : "班級"))), h("span"),
-    h("div", { class: "tb-end" }, S.page === "home" ? button("學生成績", () => { location.hash = "#/report"; }) : null, S.page === "home" ? button("學期成績", () => { location.hash = "#/gradebook"; }) : null, S.page === "home" ? button("學生名單", () => { location.hash = "#/roster"; }) : null, helpButton(), h("button", { type: "button", class: "icon-btn", title: "加權總分、設定", "aria-label": "更多", "aria-haspopup": "menu",
+    h("h1", { class: "switcher" }, h("span", null, S.page === "gradebook" ? "學期成績" : S.page === "report" ? "學生成績" : S.page === "forms" ? "表件格式" : inRoster ? "學生名單" : "班級"))), h("span"),
+    h("div", { class: "tb-end" }, S.page === "home" ? button("學生成績", () => { location.hash = "#/report"; }) : null, S.page === "home" ? button("學期成績", () => { location.hash = "#/gradebook"; }) : null, S.page === "home" ? button("學生名單", () => { location.hash = "#/roster"; }) : null, S.page === "home" ? button("表件格式", () => { location.hash = "#/forms"; }) : null, helpButton(), h("button", { type: "button", class: "icon-btn", title: "加權總分、設定", "aria-label": "更多", "aria-haspopup": "menu",
       "aria-expanded": "false", onclick: (e) => mainMenu(e.currentTarget) }, icon("ellipsis"))));
 }
 
 function drawHeader() {
   if (S.page === "semester") { semHeader(); return; }
-  if (["home", "roster", "report", "gradebook"].includes(S.page)) { levelHeader(); return; }
+  if (["home", "roster", "forms", "report", "gradebook"].includes(S.page)) { levelHeader(); return; }
   const sub = S.page !== "grade";
   const current = S.overview && S.overview.batches.find((b) => b.id === S.batch);
   let start;
@@ -815,6 +817,7 @@ async function render() {
   if (S.page === "semester") { await semesterPage(main); return; }
   if (S.page === "settings") { await settingsPage(main); return; }
   if (S.page === "roster") { formPage(main, "home roster-page fitpage", await rosterParts()); return; }
+  if (S.page === "forms") { formPage(main, "", formsParts((await call("/api/forms")).forms)); return; }
   if (S.page === "report") { await reportPage(main); return; }
   if (S.page === "gradebook") { await gradebookPage(main); return; }
   if (S.page === "home") {
@@ -856,10 +859,16 @@ async function copy(text) {
   return "已複製";
 }
 
+// 開 Claude 桌面版的新對話，文字先填好，老師自己按送出。只帶班級與作業，不帶姓名
+const claudeUrl = (text, skill) => "claude://code/new?q=" + encodeURIComponent(`${text}\n\n（請先看 skills/${skill}/SKILL.md，照裡面的流程做。沒有 assessor 工具時，用 .venv 的 Python 直接呼叫 assessor 套件。）`)
+  + "&folder=" + encodeURIComponent(S.overview.root);
+const toClaude = (text, cls = "btn", label = "交給 Claude", skill = "作品評量") => (S.overview && S.overview.root
+  ? h("a", { class: cls, href: claudeUrl(text, skill), title: "開 Claude 新對話，文字先填好，按送出才開始", onclick: () => say("已請 Claude 開新對話。沒有跳出來，就用「複製」再貼上") }, label) : null);
+
 function emptyPage(main) {
   main.className = "page";
   main.replaceChildren(h("div", { class: "empty" }, h("h2", null, EXAMPLE),
-    action("複製這句話", () => copy("幫我評 502 班的查證報告"), { class: "primary" }),
+    h("div", { class: "links" }, toClaude("幫我評 502 班的查證報告", "btn solid"), action("複製這句話", () => copy("幫我評 502 班的查證報告"))),
     h("div", { class: "links" },
       action("打開收件匣資料夾", async () => { const r = await call("/api/open_folder", {}); return "已打開 " + r.folder; }, { class: "link" }),
       button("連接 Google Classroom", () => go("settings"), { class: "link" }),
@@ -1965,7 +1974,11 @@ function alerts(w) {
   const out = [];
   if (!S.view.rubric_id) out.push(["還沒有評分標準", button("選評分標準", () => go("rubric"), { class: "link" })]);
   if (state.stale) out.push(["作品或評分標準改過了，要請 Claude 重評"]);
-  else if (w.label === "待評" || w.label === "處理中") out.push(["還沒評。跟 Claude 說：繼續評這份作業"]);
+  else if (w.label === "待評" || w.label === "處理中") {
+    const book = S.overview.batches.find((b) => b.id === S.batch);
+    const text = book ? `繼續評「${book.title}」還沒評的作品（作業 ${book.id}）` : "";
+    out.push(book ? ["還沒評 ", toClaude(text), " ", action("複製", () => copy(text), { class: "link" })] : ["還沒評。跟 Claude 說：繼續評這份作業"]);
+  }
   if (onlySaved(w) && !(S.work.package.problems || []).some((p) => p.startsWith("只有存檔"))) out.push(["學生只有存檔，還沒繳交"]);
   if (w.label === "讀不到") out.push(["作品讀不到，請打開確認"]);
   return out.map((parts) => h("p", { class: "alert" }, parts));
@@ -2230,8 +2243,8 @@ function regrade() {
   const book = n && S.overview.batches.find((b) => b.id === S.batch);
   if (!book) return null;
   const text = `請重評「${book.title}」裡需要重評的 ${n} 件作品（作業 ${book.id}），評分標準改過了。`;
-  return h("div", { class: "regrade" }, h("span", null, `${n} 件要重評。把這句話貼給 Claude：`), h("code", null, text),
-    action("複製", async () => { await navigator.clipboard.writeText(text); return "已複製"; }));
+  return h("div", { class: "regrade" }, h("span", null, `${n} 件要重評。把這句話交給 Claude：`), h("code", null, text),
+    toClaude(text), action("複製", () => copy(text)));
 }
 
 // ---------- 設定 ----------
@@ -2342,6 +2355,40 @@ function canvaCard(first) {
   };
   draw(first);
   return box;
+}
+
+// ---------- 表件格式 ----------
+
+function formsParts(forms) {
+  const file = h("input", { type: "file", multiple: true, hidden: true, "aria-label": "選空白表件", accept: FORM_TYPES.join(","), onchange: () => run(async () => {
+    const files = [...file.files];
+    file.value = "";
+    return files.length ? addForm(files) : "";
+  }) });
+  const text = (f) => `撰寫「${f.name}」。空白表件在 ${f.path}/，用這裡的檔案套版，成品另存，不要改到空白檔。`;
+  return [h("div", { class: "roster-tools" }, h("button", { type: "button", class: "primary", onclick: () => file.click() }, "新增表件"), file),
+    forms.length ? group("", forms.map((f) => h("div", { class: "frow skill" },
+    h("div", null, h("b", null, f.name), h("p", { class: "dim", title: f.files.join("\n") }, f.note || f.files.join("、") || "資料夾裡還沒有檔案")),
+    h("div", { class: "ctl" }, action("看空白表件", async () => { await call("/api/open_forms", { id: f.id }); return "已打開資料夾"; }, { "aria-label": "看空白表件 " + f.name }), action("複製", () => copy(text(f))), toClaude(text(f), "btn solid", "撰寫", f.skill)))))
+    : h("p", { class: "dim" }, "還沒有表件")];
+}
+
+const FORM_TYPES = [".docx", ".doc", ".odt", ".pdf", ".xlsx", ".xls", ".ods"];
+
+// 選好檔案、取個名稱，就複製進來；原本的檔案不動
+async function addForm(files) {
+  const bad = files.find((f) => !FORM_TYPES.some((t) => f.name.toLowerCase().endsWith(t)));
+  if (bad) throw new Error(`「${bad.name}」不能用，請選 Word、Excel、ODF 或 PDF 檔`);
+  const name = h("input", { value: files[0].name.replace(/\.[^.]+$/, ""), maxlength: "60", "aria-label": "表件名稱" });
+  if (!(await ask("新增表件", [h("section", { class: "form-new" }, h("label", null, "表件名稱", name),
+    h("p", { class: "dim" }, files.map((f) => f.name).join("、")))], "新增"))) return "";
+  let id = "";
+  for (const f of files) {
+    const q = id ? { name: id, filename: f.name } : { name: name.value, filename: f.name, new: "1" };
+    id = (await send("/api/form_file?" + qs(q), { method: "POST", body: f })).id;
+  }
+  await render();
+  return "已新增表件";
 }
 
 // ---------- 技能檢視（只看，不能改） ----------
@@ -2881,7 +2928,7 @@ async function onChange() {
     return;
   }
   if (S.page === "home") { await render(); return; }
-  if (S.page === "roster") return;
+  if (S.page === "roster" || S.page === "forms") return;
   const known = S.overview.batches.some((b) => b.id === S.batch);
   if (!known) { await route(); return; }
   await loadView();

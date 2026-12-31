@@ -819,3 +819,11 @@ table.plan { width: 100%; border-collapse: collapse; }
 .skill-doc th, .skill-doc td { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--hair); }
 .skill-doc th { color: var(--ink-3); font-weight: 600; white-space: nowrap; }
 .skill-doc hr { border: 0; border-top: 1px solid var(--hair); margin: 16px 0; }
+
+/* 交給 Claude、撰寫 */
+.btn.solid { background: var(--blue); color: var(--on-blue); font-weight: 600; }
+.btn.solid:hover { filter: brightness(.95); }
+.frow.skill > .ctl { flex: none; }
+.form-new { width: 100%; }
+.form-new label { display: block; }
+.form-new input { display: block; width: 100%; margin: 4px 0 12px; }
