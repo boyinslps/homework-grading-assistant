@@ -13,7 +13,7 @@
 
 <a href="https://boyinslps.github.io/homework-grading-assistant/"><img src="docs/media/preview.gif" alt="介紹片預覽，點一下看完整影片" width="880"></a>
 
-<sub>點圖看完整影片（70 秒，有聲音）</sub>
+<sub>點圖看完整影片（2 分 25 秒，中文字幕與配樂）</sub>
 
 </div>
 

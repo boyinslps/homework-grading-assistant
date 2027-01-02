@@ -4,7 +4,7 @@
 
 **One sentence, and an AI agent drafts grades for the whole class. Names stay on the teacher's computer, and the teacher has the final say.**
 
-[Watch the 70-second film](https://boyinslps.github.io/homework-grading-assistant/)　·　[繁體中文](README.md)
+[Watch the 2-minute film (Chinese captions)](https://boyinslps.github.io/homework-grading-assistant/)　·　[繁體中文](README.md)
 
 <a href="https://boyinslps.github.io/homework-grading-assistant/"><img src="docs/media/preview.gif" alt="Preview of the introduction film" width="880"></a>
 

@@ -1,0 +1,107 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="author" content="資訊老師黃博胤">
+<style>
+@font-face{font-family:N;src:local("Noto Sans TC"),local("Microsoft JhengHei")}
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1920px;height:1080px;overflow:hidden;background:#EAE5D8;color:#1F1D19;font-family:"Noto Sans TC",N,"Microsoft JhengHei",sans-serif}
+.abs{position:absolute}
+#chapter{left:160px;top:24px;font-size:38px;font-weight:700;height:56px;line-height:56px}
+#win{left:160px;top:92px;width:1600px;height:900px;border-radius:16px;overflow:hidden;box-shadow:0 24px 60px #3c2d1433,0 0 0 1px #3c2d1426;background:#DCD4C4}
+#win img{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0}
+#cursor{width:40px;height:52px;z-index:5}
+#ripple{width:90px;height:90px;border-radius:50%;border:6px solid #0062C4;z-index:4;margin:-45px 0 0 -45px}
+#sub{left:0;width:1920px;top:1006px;text-align:center;z-index:8}
+#sub span{display:inline-block;background:#1F1D19e8;color:#FBF6EA;font-size:34px;line-height:52px;padding:2px 28px;border-radius:12px;white-space:nowrap}
+#sign{right:18px;bottom:8px;font-size:15px;color:#57524A;z-index:9}
+#stage{left:0;top:0;width:1920px;height:1000px}
+.center{position:absolute;left:0;width:1920px;text-align:center}
+h1{font-size:110px;font-weight:800;letter-spacing:2px}
+.thumb{position:absolute;width:400px;height:225px;border-radius:12px;box-shadow:0 16px 40px #3c2d1440}
+.panel{position:absolute;background:#F5F0E4;border-radius:24px;box-shadow:0 20px 50px #3c2d1430}
+.card{position:absolute;width:230px;height:300px;background:#FBF6EA;border-radius:16px;box-shadow:0 12px 30px #3c2d1430;overflow:hidden}
+.card i{display:block;height:10px;margin:16px 24px 0;border-radius:5px;background:#CFC5AE}
+.tag{position:absolute;left:16px;right:16px;bottom:24px;height:56px;line-height:56px;text-align:center;border-radius:12px;font-size:27px;font-weight:700}
+</style>
+<body>
+<div id="chapter" class="abs"></div>
+<div id="win" class="abs"><img id="prev"><img id="cur"><div id="ripple" class="abs"></div>
+<svg id="cursor" class="abs" viewBox="0 0 20 26"><path d="M1 1v20l5-4.6 3.4 8 3.8-1.6-3.4-7.8H17z" fill="#1F1D19" stroke="#FBF6EA" stroke-width="1.6"/></svg></div>
+<div id="stage" class="abs"></div>
+<div id="sub" class="abs"><span></span></div>
+<div id="sign" class="abs">made by 資訊老師黃博胤</div>
+<script>
+const $=s=>document.querySelector(s);
+const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
+const ease=x=>{x=clamp(x);return x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2};
+const mix=(a,b,p)=>a+(b-a)*p;
+const SRC=n=>`shots/${n}.png`;
+const W=1600,H=900,BASE=W/1920;
+let B=[],imgs={};
+window.load=async beats=>{B=beats;await Promise.all([...new Set(B.map(b=>b.shot).filter(s=>s[0]!="@"))].map(n=>new Promise(r=>{const i=new Image();i.onload=()=>r();i.src=SRC(n);imgs[n]=i})))};
+function cam(b){ // 畫面座標(1920x1080) → 視窗：scale、tx、ty
+ let z=1,cx=960,cy=540;
+ if(b.click&&b.rect){const[x,y,w,h]=b.rect;z=w>900?1.08:w>360?1.18:1.32;cx=x+w/2;cy=y+h/2}
+ const s=BASE*z;
+ return {s,tx:clamp(W/2-cx*s,W-1920*s,0),ty:clamp(H/2-cy*s,H-1080*s,0)};
+}
+const thumbs=["table","one","gb3","rubric","home","report"];
+function title(t,end){
+ const pos=[[90,90],[760,60],[1430,90],[90,700],[760,735],[1430,700]];
+ return pos.map((p,i)=>`<img class="thumb" src="${SRC(thumbs[i])}" style="left:${p[0]}px;top:${p[1]+(1-ease((t-i*.1)/.9))*60+Math.sin(t*.7+i)*6}px;opacity:${ease((t-i*.1)/.9)}">`).join("")+
+ `<div class="center" style="top:${end?360:390}px;opacity:${ease(t/.8)}"><h1>通用作業評量助手</h1><p style="font-size:38px;margin-top:18px;color:#46423A">${end?"文件、簡報、圖片、影片、Scratch　分數由老師確認":"說一句話，AI 幫老師評完一整班的作業"}</p>${end?'<p style="font-size:34px;margin-top:22px;font-weight:700">made by 資訊老師黃博胤</p>':""}</div>`;
+}
+function ask(t){
+ const s="幫我評五年二班的火山報告",n=Math.floor(clamp((t-.5)/1.8)*s.length),sent=t>2.6;
+ return `<div class="center" style="top:250px"><h1 style="font-size:68px">用一句話開始評量</h1></div>
+ <div class="panel" style="left:460px;top:440px;width:1000px;height:120px;font-size:42px;line-height:120px;padding-left:44px">${s.slice(0,n)}${sent?"":"│"}
+ <span class="abs" style="right:26px;top:26px;width:68px;height:68px;border-radius:50%;background:#0062C4;color:#FBF6EA;text-align:center;line-height:64px;transform:scale(${sent&&t<2.85?.85:1})">↑</span></div>
+ <div class="panel" style="left:460px;top:610px;width:1000px;height:170px;padding:30px 44px;font-size:32px;line-height:56px;opacity:${ease((t-2.9)/.5)}">找到「自然 火山報告（502）」，24 份作品<br><b style="color:#0062C4">開始評分…</b></div>`;
+}
+function mask(t){
+ const names=["1 王小禾","2 陳大樹","3 林晴空","4 黃海星","5 張雲朵"],codes=["W-7H3KMX","W-24DG47","W-Q8DJRA","W-M5TC2P","W-9BXF6E"];
+ return `<div class="center" style="top:130px"><h1 style="font-size:64px">姓名先換成代號，再交給 AI</h1></div>`+
+ names.map((n,i)=>{const p=ease((t-1.2-i*.35)/.5),x=265+i*290,flip=Math.abs(Math.cos(p*Math.PI));
+ return `<div class="card" style="left:${x}px;top:380px"><i style="background:#B7C7D6;height:26px"></i><i></i><i></i><i></i><i></i><i></i>
+ <div class="tag" style="transform:scaleX(${Math.max(.04,flip)});background:${p>.5?"#0062C4":"#EFDCAA"};color:${p>.5?"#FBF6EA":"#1F1D19"}">${p>.5?codes[i]:n}</div></div>`}).join("")+
+ `<div class="center" style="top:760px;font-size:32px;color:#46423A;opacity:${ease((t-3)/.6)}">對照表加密存在本機，評完才對回名單</div>`;
+}
+function check(t){
+ const rows=[["評好","24 件","#CADDC4","#185229"],["沒交","座號 7","#EDC9C0","#962019"],["交了但空白","座號 15","#EFDCAA","#713700"]];
+ return `<div class="center" style="top:150px"><h1 style="font-size:64px">缺漏核對：每個座號都有交代</h1></div>
+ <div class="panel" style="left:460px;top:320px;width:1000px;height:520px;padding:44px 56px"><div style="font-size:34px;color:#46423A">四年三班，共 26 個座號（示意）</div>`+
+ rows.map((r,i)=>{const p=ease((t-1-i*1.1)/.5);return `<div style="margin-top:34px;height:96px;border-radius:16px;background:${r[2]};color:${r[3]};font-size:42px;font-weight:700;line-height:96px;padding:0 36px;display:flex;justify-content:space-between;opacity:${p};transform:translateY(${(1-p)*24}px)"><span>${r[0]}</span><span>${r[1]}</span></div>`}).join("")+`</div>`;
+}
+window.seek=T=>{
+ let i=B.findIndex(b=>T<b.start+b.dur);if(i<0)i=B.length-1;
+ const b=B[i],p=B[i-1],t=T-b.start,special=b.shot[0]=="@";
+ $("#chapter").textContent=special?"":b.chapter;
+ $("#sub span").textContent=b.text.replace(/。$/,"");
+ $("#sub").style.opacity=clamp(t/.2)*clamp((b.dur-t)/.15);
+ $("#sign").style.display=b.shot=="@end"?"none":"";
+ $("#win").style.display=special?"none":"";
+ const st=$("#stage");st.style.display=special?"":"none";
+ if(special){st.style.opacity=clamp(t/.3);
+  st.innerHTML={"@title":()=>title(t),"@end":()=>title(t,1),"@ask":()=>ask(t),"@mask":()=>mask(t),"@check":()=>check(t)}[b.shot]();return}
+ st.innerHTML="";
+ const prevShot=p&&p.shot[0]!="@";
+ const a=prevShot?cam(p):cam({}),c=cam(b),q=ease(t/1.1);
+ const s=mix(a.s,c.s,q),tx=mix(a.tx,c.tx,q),ty=mix(a.ty,c.ty,q);
+ const tf=`translate(${tx}px,${ty}px) scale(${s})`;
+ const cur=$("#cur"),old=$("#prev");
+ if(!cur.src.endsWith(SRC(b.shot)))cur.src=SRC(b.shot);
+ cur.style.transform=tf;cur.style.opacity=prevShot?clamp(t/.25):1;
+ if(prevShot){if(!old.src.endsWith(SRC(p.shot)))old.src=SRC(p.shot);old.style.display="";old.style.transform=tf}else old.style.display="none";
+ $("#win").style.opacity=prevShot?1:clamp(t/.3);
+ const pointer=$("#cursor"),rp=$("#ripple");
+ if(b.click){
+  const from=p&&p.click?p.xy:[960,900],move=ease((t-.5)/Math.max(.6,b.dur-1.5));
+  const x=mix(from[0],b.xy[0],move)*s+tx,y=mix(from[1],b.xy[1],move)*s+ty;
+  pointer.style.display="";pointer.style.left=x+"px";pointer.style.top=y+"px";
+  const k=(t-(b.dur-.5))/.45;
+  pointer.style.transform=`scale(${k>0&&k<.35?.82:1})`;
+  rp.style.display=k>0?"":"none";rp.style.left=x+"px";rp.style.top=y+"px";rp.style.transform=`scale(${.2+clamp(k)*.9})`;rp.style.opacity=1-clamp(k)*.8;
+ }else{pointer.style.display="none";rp.style.display="none"}
+};
+</script>
+</body>
